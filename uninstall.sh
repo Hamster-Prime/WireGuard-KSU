@@ -24,9 +24,6 @@ fi
 
 # stop all interfaces cleanly (including endpoint routes and IPv4/IPv6 policy rules)
 if [ -f /data/adb/wireguard/wgksu ]; then
-  if [ -f /data/adb/wireguard/captive_portal.backup ]; then
-    sh /data/adb/wireguard/wgksu captive-portal default >/dev/null 2>&1 || true
-  fi
   sh /data/adb/wireguard/wgksu stop >/dev/null 2>&1
 fi
 

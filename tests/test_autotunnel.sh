@@ -35,6 +35,7 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
   setconf)
+    [ ! -f "$state/fail-setconf" ] || exit 1
     cp "$2" "$state/ifaces/$1.wgconf"
     ;;
   set)
@@ -244,7 +245,7 @@ run_wgksu() {
     WGKSU_TEST_WIFI_SSID="${WGKSU_TEST_WIFI_SSID:-}" \
     WGKSU_TEST_ACTIVE_SUB="${WGKSU_TEST_ACTIVE_SUB:-4}" \
     WGKSU_TEST_REQUIRE_ONLINK="${WGKSU_TEST_REQUIRE_ONLINK:-0}" \
-    sh "$test_wgksu" "$@"
+    sh "${watch_runner:-$test_wgksu}" "$@"
 }
 
 cat > "$test_data/wg0.conf" <<'EOF'
@@ -474,4 +475,42 @@ WGKSU_TEST_TRANSPORT=wifi WGKSU_TEST_WIFI_SSID="Office 5G" run_wgksu auto-tunnel
 [ -f "$test_state/ifaces/wg0.up" ] || fail "wg0 did not auto-start after automatic stop!"
 
 run_wgksu stop wg0 >/dev/null
+
+echo "9. Watcher retries a transient start failure on unchanged SIM 1, without hammering or ignoring pause"
+rm -f "$test_data/manual_pause.wg0"
+: > "$test_state/fail-setconf"
+: > "$wg_log_file"
+# Advance only the watcher's sleep without real 30-second waits; its workers
+# still execute the unmodified CLI via WGKSU_SELF. Bound the test in ticks.
+watch_runner="$test_tmp/test-watch"
+cat > "$watch_runner" <<'EOF'
+watch_tick=0
+sleep() {
+  [ "$1" = 3 ] || { command sleep "$@"; return; }
+  watch_tick=$((watch_tick + 1))
+  case "$watch_tick" in
+    1)
+      [ "$(grep -c '^wg setconf wg0 ' "$WGKSU_TEST_WG_LOG")" = 1 ] || exit 1
+      [ ! -f "$WGKSU_TEST_STATE/ifaces/wg0.exists" ] || exit 1
+      rm -f "$WGKSU_TEST_STATE/fail-setconf"
+      ;;
+    5)
+      [ "$(grep -c '^wg setconf wg0 ' "$WGKSU_TEST_WG_LOG")" = 1 ] || exit 1
+      : > "$wg_data/manual_pause.wg0"
+      ;;
+    13)
+      [ ! -f "$WGKSU_TEST_STATE/ifaces/wg0.exists" ] || exit 1
+      rm -f "$wg_data/manual_pause.wg0"
+      ;;
+    21)
+      [ "$(grep -c '^wg setconf wg0 ' "$WGKSU_TEST_WG_LOG")" = 2 ] || exit 1
+      [ -f "$WGKSU_TEST_STATE/ifaces/wg0.up" ] || exit 1
+      exit 0
+      ;;
+  esac
+}
+EOF
+cat "$test_wgksu" >> "$watch_runner"
+WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4 run_wgksu auto-tunnel-watch ||
+  fail "failed to reconcile unchanged network with bounded retry and manual pause"
 echo "all auto-tunnel and Wi-Fi->Mobile switch tests passed"

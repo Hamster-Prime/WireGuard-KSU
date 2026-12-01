@@ -202,6 +202,13 @@ EOF
 cat > "$test_bin/service" <<'EOF'
 #!/bin/sh
 printf 'service %s\n' "$*" >> "$WGKSU_TEST_STATE/service.log"
+if [ "${1:-}" = "call" ] && [ "${2:-}" = "dnsresolver" ] && [ "${3:-}" = "3" ]; then
+  if [ "${WGKSU_TEST_SETCFG_FAIL:-0}" = "1" ]; then
+    printf "Result: Parcel(fffffffc ffffffff 00000000 '................')\n"
+  else
+    printf "Result: Parcel(00000000    '....')\n"
+  fi
+fi
 exit 0
 EOF
 
@@ -215,6 +222,9 @@ cat > "$test_bin/dumpsys" <<'EOF'
 #!/bin/sh
 if [ "${1:-}" = "connectivity" ] && [ -f "$WGKSU_TEST_STATE/dumpsys.connectivity" ]; then
   cat "$WGKSU_TEST_STATE/dumpsys.connectivity"
+fi
+if [ "${1:-}" = "dnsresolver" ] && [ -f "$WGKSU_TEST_STATE/dumpsys.dnsresolver" ]; then
+  cat "$WGKSU_TEST_STATE/dumpsys.dnsresolver"
 fi
 exit 0
 EOF
@@ -351,8 +361,8 @@ EOF
 : > "$test_state/cmd.log"
 
 run_wgksu start wg0 >/dev/null
-grep -qx 'service call dnsresolver 10 i32 100' "$test_state/service.log" || fail "did not flush Android 10+ dnsresolver cache for netId 100: $(cat "$test_state/service.log")"
-grep -qx 'service call dnsresolver 10 i32 101' "$test_state/service.log" || fail "did not flush Android 10+ dnsresolver cache for netId 101"
+grep -qx 'service call dnsresolver 11 i32 100' "$test_state/service.log" || fail "did not flush Android 10+ dnsresolver cache for netId 100: $(cat "$test_state/service.log")"
+grep -qx 'service call dnsresolver 11 i32 101' "$test_state/service.log" || fail "did not flush Android 10+ dnsresolver cache for netId 101"
 grep -qx 'cmd connectivity reevaluate 100' "$test_state/cmd.log" || fail "did not trigger reevaluate for unvalidated netId 100: $(cat "$test_state/cmd.log")"
 for skip_id in 101 102 103 104; do
   if grep -qx "cmd connectivity reevaluate ${skip_id}" "$test_state/cmd.log"; then
@@ -371,19 +381,102 @@ EOF
 run_wgksu revalidate-net >/dev/null
 grep -qx 'cmd connectivity reevaluate 105' "$test_state/cmd.log" || fail "failed to revalidate netId 105 with historical lastValidated: $(cat "$test_state/cmd.log")"
 
-echo "8. captive-portal cn / ignore / default switches Android 17 probe URLs and cleanly restores backup"
-[ "$(run_wgksu captive-portal status)" = "default" ] || fail "initial captive-portal status should be default"
-run_wgksu captive-portal cn
-[ "$(run_wgksu captive-portal status)" = "cn" ] || fail "captive-portal status should be cn"
-[ "$(cat "$test_state/settings/global.captive_portal_https_url")" = "https://connect.rom.miui.com/generate_204" ] || fail "missing CN https URL"
-[ "$(cat "$test_state/settings/global.captive_portal_http_url")" = "http://connect.rom.miui.com/generate_204" ] || fail "missing CN http URL"
-[ "$(cat "$test_state/settings/global.captive_portal_mode")" = "1" ] || fail "captive_portal_mode should stay 1 in cn mode"
-run_wgksu captive-portal ignore
-[ "$(run_wgksu captive-portal status)" = "ignore" ] || fail "captive-portal status should be ignore"
-[ "$(cat "$test_state/settings/global.captive_portal_mode")" = "0" ] || fail "captive_portal_mode should be 0 in ignore mode"
-run_wgksu captive-portal default
-[ "$(run_wgksu captive-portal status)" = "default" ] || fail "captive-portal status should return to default"
-[ ! -f "$test_state/settings/global.captive_portal_https_url" ] || fail "default restore did not delete custom https URL"
-[ ! -f "$test_data/captive_portal.backup" ] || fail "backup file should be removed after restoring default"
+echo "8. Default network with no carrier DNS gets the tunnel DNS filled in; other netIds untouched"
+cat > "$test_state/dumpsys.connectivity" <<'EOF'
+Active default network: 101
+  NetworkAgentInfo{network{101} ni{MOBILE[NR] CONNECTED} lp{InterfaceName: rmnet1 DnsAddresses: [ ] } nc{[ Transports: CELLULAR Capabilities: INTERNET&NOT_VPN ]}}
+EOF
+cat > "$test_state/dumpsys.dnsresolver" <<'EOF'
+NetId: 103
+  No DNS servers defined
+  Interface names: [rmnet2]
+  TransportType: CELLULAR
+NetId: 102
+  No DNS servers defined
+  Interface names: [rmnet16]
+NetId: 101
+  No DNS servers defined
+  Interface names: [rmnet1]
+  TransportType: CELLULAR
+  Metered: true
+PrivateDnsLog:
+EOF
+: > "$test_state/service.log"
+run_wgksu start wg0 >/dev/null
+grep -qx "service call dnsresolver 3 i32 1 i32 68 i32 101 i32 1800 i32 25 i32 8 i32 64 i32 5000 i32 2 i32 1 s16 10.10.10.1 i32 0" "$test_state/service.log" \
+  || fail "tunnel DNS was not filled into empty default netId 101: $(cat "$test_state/service.log")"
+for skip_id in 102 103; do
+  if grep -q "service call dnsresolver 3 i32 1 i32 [0-9]* i32 ${skip_id} " "$test_state/service.log"; then
+    fail "non-default netId ${skip_id} should not get tunnel DNS"
+  fi
+done
+grep -qx '101 10.10.10.1' "$test_data/underlay_dns.injected" || fail "fill-in state not recorded"
+grep -q 'netId 101 (.*) has no carrier DNS; filled in tunnel DNS 10.10.10.1' "$test_data/error.log" || fail "fill-in was not logged"
+
+echo "9. Stopping the tunnel removes the fill-in only while it is still ours"
+cat > "$test_state/dumpsys.dnsresolver" <<'EOF'
+NetId: 101
+  DnsEvent subsampling map: default:6
+  DNS servers: # IP (total, successes, errors, timeouts, internal errors, RTT avg, last sample)
+    10.10.10.1 (3, 3, 0, 0, 0, avg 40ms) last 2s
+  Interface names: [rmnet1]
+EOF
+: > "$test_state/service.log"
+run_wgksu stop wg0 >/dev/null
+grep -qx "service call dnsresolver 3 i32 1 i32 40 i32 101 i32 1800 i32 25 i32 8 i32 64 i32 5000 i32 2 i32 0 i32 0" "$test_state/service.log" \
+  || fail "fill-in was not removed on stop: $(cat "$test_state/service.log")"
+[ ! -f "$test_data/underlay_dns.injected" ] || fail "fill-in state file left behind"
+
+printf '101 10.10.10.1\n' > "$test_data/underlay_dns.injected"
+cat > "$test_state/dumpsys.dnsresolver" <<'EOF'
+NetId: 101
+  DNS servers: # IP (total, successes, errors, timeouts, internal errors, RTT avg, last sample)
+    10.10.10.10 (1, 1, 0, 0, 0, avg 20ms) last 1s
+  Interface names: [rmnet1]
+EOF
+: > "$test_state/service.log"
+run_wgksu stop wg0 >/dev/null
+if grep -q 'dnsresolver 3' "$test_state/service.log"; then
+  fail "carrier DNS pushed after the fill-in must not be wiped"
+fi
+
+echo "10. Networks that already have DNS are left alone, failures are logged once"
+cat > "$test_state/dumpsys.dnsresolver" <<'EOF'
+NetId: 101
+  DNS servers: # IP (total, successes, errors, timeouts, internal errors, RTT avg, last sample)
+    211.136.17.107 (1, 1, 0, 0, 0, avg 20ms) last 1s
+  Interface names: [rmnet1]
+EOF
+: > "$test_state/service.log"
+run_wgksu start wg0 >/dev/null
+if grep -q 'dnsresolver 3' "$test_state/service.log"; then
+  fail "netId with carrier DNS must not be overridden"
+fi
+run_wgksu stop wg0 >/dev/null
+
+cat > "$test_state/dumpsys.dnsresolver" <<'EOF'
+NetId: 101
+  No DNS servers defined
+  Interface names: [rmnet1]
+EOF
+WGKSU_TEST_SETCFG_FAIL=1 run_wgksu start wg0 >/dev/null
+WGKSU_TEST_SETCFG_FAIL=1 run_wgksu repair-routes wg0 >/dev/null
+[ "$(grep -c 'filling in tunnel DNS failed' "$test_data/error.log")" -eq 1 ] || fail "fill-in failure should be logged exactly once"
+[ ! -f "$test_data/underlay_dns.injected" ] || fail "failed fill-in must not be recorded"
+WGKSU_TEST_SETCFG_FAIL=1 run_wgksu stop wg0 >/dev/null
+rm -f "$test_state/dumpsys.dnsresolver"
+
+echo "11. Connectivity-check URLs overridden by an earlier version are restored once"
+mkdir -p "$test_state/settings"
+printf 'https://connect.rom.miui.com/generate_204\n' > "$test_state/settings/global.captive_portal_https_url"
+printf '1\n' > "$test_state/settings/global.captive_portal_mode"
+printf "ORIG_MODE=''\nORIG_HTTPS=''\nORIG_HTTP=''\nORIG_FB=''\nORIG_OFB=''\n" > "$test_data/captive_portal.backup"
+run_wgksu start wg0 >/dev/null
+[ ! -f "$test_state/settings/global.captive_portal_https_url" ] || fail "legacy custom probe URL was not restored"
+[ ! -f "$test_data/captive_portal.backup" ] || fail "legacy backup should be removed after restore"
+run_wgksu stop wg0 >/dev/null
+if run_wgksu captive-portal status 2>/dev/null | grep -qE '^(default|cn|ignore)$'; then
+  fail "captive-portal command should be gone"
+fi
 
 echo "all global tunnel DNS redirect tests passed"

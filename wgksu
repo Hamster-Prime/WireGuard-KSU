@@ -13,6 +13,9 @@ wake_lock_name="wgksu_stay_awake"
 
 # Internal calls must work independently of the optional system command mount.
 WG="$wg_data/wg"
+# Only the foreground startup worker may see its link as UP while committing
+# routes/DNS. Other processes must ignore an incomplete or interrupted start.
+configuring_iface=""
 
 # find busybox across Magisk/KSU/APatch
 for bb in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox; do
@@ -672,11 +675,7 @@ get_underlay_default_route() {
 }
 
 record_endpoint_route() {
-  family="$1"
-  endpoint_addr="$2"
-  routes_tmp="$3"
-
-  grep -qx "$family $endpoint_addr" "$routes_tmp" 2>/dev/null || echo "$family $endpoint_addr" >> "$routes_tmp"
+  grep -Fxq "$1 $2" "$3" 2>/dev/null || printf '%s %s\n' "$1" "$2" >> "$3"
 }
 
 route_matches_underlay() {
@@ -703,7 +702,7 @@ route_matches_underlay() {
   '
 }
 
-delete_stale_endpoint_routes() {
+delete_stale_endpoint_routes() (
   old_routes="$1"
   new_routes="$2"
 
@@ -722,7 +721,7 @@ delete_stale_endpoint_routes() {
       ip -4 route del "$old_addr/32" 2>/dev/null
     fi
   done < "$old_routes"
-}
+)
 
 add_endpoint_route() {
   family="$1"
@@ -756,14 +755,11 @@ add_endpoint_route() {
   if [ "$via" = "-" ]; then
     ip "-$family" route replace "$endpoint_addr/$prefix" dev "$dev" 2>>"$log_file" || return 1
     wg_log "$iface" "endpoint IPv${family} route $endpoint_addr dev $dev"
-    [ -n "$changed_marker" ] && : > "$changed_marker"
   else
     if ip "-$family" route replace "$endpoint_addr/$prefix" via "$via" dev "$dev" 2>/dev/null; then
       wg_log "$iface" "endpoint IPv${family} route $endpoint_addr via $via dev $dev"
-      [ -n "$changed_marker" ] && : > "$changed_marker"
     elif ip "-$family" route replace "$endpoint_addr/$prefix" via "$via" dev "$dev" onlink 2>/dev/null; then
       wg_log "$iface" "endpoint IPv${family} route $endpoint_addr via $via dev $dev onlink"
-      [ -n "$changed_marker" ] && : > "$changed_marker"
     else
       if [ -n "$current" ] && route_matches_underlay "$current" "-" "$dev" "$prefix"; then
         record_endpoint_route "$family" "$endpoint_addr" "$routes_tmp"
@@ -771,10 +767,18 @@ add_endpoint_route() {
       fi
       ip "-$family" route replace "$endpoint_addr/$prefix" dev "$dev" 2>>"$log_file" || return 1
       wg_log "$iface" "endpoint IPv${family} route $endpoint_addr dev $dev"
-      [ -n "$changed_marker" ] && : > "$changed_marker"
     fi
   fi
 
+  if [ -n "$changed_marker" ]; then
+    # Existence signals a change to repair; contents record only brand-new
+    # host routes. Startup must not roll back a matching/shared route.
+    if [ -z "$current" ]; then
+      record_endpoint_route "$family" "$endpoint_addr" "$changed_marker"
+    else
+      : >> "$changed_marker"
+    fi
+  fi
   record_endpoint_route "$family" "$endpoint_addr" "$routes_tmp"
   return 0
 }
@@ -789,29 +793,56 @@ refresh_peer_endpoints_cache() {
   done
 }
 
-add_runtime_endpoint_routes() {
+add_runtime_endpoint_routes() (
   iface="$1"
   routes_tmp="$2"
   quiet_no_route="$3"
   changed_marker="${4:-}"
   missing_family_marker="${5:-}"
 
-  $WG show "$iface" endpoints 2>/dev/null | while read -r _ endpoint; do
+  runtime_endpoints=$("$WG" show "$iface" endpoints 2>/dev/null) || return 1
+  if [ -n "${6:-}" ]; then
+    # A multi-peer config can contain both outbound and listening-only peers.
+    # Require a readback for each peer that requested an Endpoint.
+    if ! printf '%s\n' "$runtime_endpoints" | awk '
+      function finish_peer() { if (pk != "" && has_ep) needed[pk] = 1 }
+      NR == FNR {
+        sub(/#.*$/, ""); gsub(/[[:space:]]/, ""); low = tolower($0)
+        if (low ~ /^\[/) { finish_peer(); pk = ""; has_ep = 0 }
+        else if (low ~ /^publickey=/) { sub(/^[^=]*=/, ""); pk = $0 }
+        else if (low ~ /^endpoint=/) has_ep = 1
+        next
+      }
+      NF == 2 && $2 != "(none)" { seen[$1] = 1 }
+      END { finish_peer(); for (pk in needed) if (!(pk in seen)) exit 1 }
+    ' "$6" -; then
+      wg_log "$iface" "wg setconf did not install a configured peer endpoint"
+      return 1
+    fi
+  fi
+  pin_status=0
+  while read -r _ endpoint; do
     [ -n "$endpoint" ] || continue
     [ "$endpoint" = "(none)" ] && continue
 
     endpoint_addr=$(endpoint_host "$endpoint")
     if is_ipv4 "$endpoint_addr"; then
-      if ! add_endpoint_route 4 "$iface" "$endpoint_addr" "$routes_tmp" "$quiet_no_route" "$changed_marker"; then
-        [ -n "$missing_family_marker" ] && : > "$missing_family_marker"
-      fi
+      ep_family=4
     elif is_ipv6 "$endpoint_addr"; then
-      if ! add_endpoint_route 6 "$iface" "$endpoint_addr" "$routes_tmp" "$quiet_no_route" "$changed_marker"; then
-        [ -n "$missing_family_marker" ] && : > "$missing_family_marker"
-      fi
+      ep_family=6
+    else
+      pin_status=1
+      continue
     fi
-  done
-}
+    if ! add_endpoint_route "$ep_family" "$iface" "$endpoint_addr" "$routes_tmp" "$quiet_no_route" "$changed_marker"; then
+      pin_status=1
+      [ -n "$missing_family_marker" ] && : > "$missing_family_marker"
+    fi
+  done <<EOF
+$runtime_endpoints
+EOF
+  return "$pin_status"
+)
 
 refresh_endpoint_routes() {
   conf="$1"
@@ -823,26 +854,35 @@ refresh_endpoint_routes() {
   mkdir -p "$wg_data"
   : > "$new_routes"
 
-  if iface_running "$iface"; then
-    add_runtime_endpoint_routes "$iface" "$new_routes" 1
-  fi
-
-  grep -i '^[[:space:]]*Endpoint[[:space:]]*=' "$conf" | while IFS= read -r line; do
-    endpoint=$(printf '%s\n' "$line" | tr -d '\r' | sed 's/#.*$//; s/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//')
-    host=$(endpoint_host "$endpoint")
-    if is_ipv4 "$host"; then
-      add_endpoint_route 4 "$iface" "$host" "$new_routes"
-    elif is_ipv6 "$host"; then
-      add_endpoint_route 6 "$iface" "$host" "$new_routes"
-    else
-      endpoint_addr=$(resolve_host "$host")
-      if is_ipv4 "$endpoint_addr"; then
-        add_endpoint_route 4 "$iface" "$endpoint_addr" "$new_routes"
-      elif is_ipv6 "$endpoint_addr"; then
-        add_endpoint_route 6 "$iface" "$endpoint_addr" "$new_routes"
-      fi
+  if [ "${3:-}" = startup ]; then
+    # setconf has succeeded but the link is still down. Pin what the kernel
+    # actually received, never a second (possibly different) DNS answer.
+    if ! add_runtime_endpoint_routes "$iface" "$new_routes" 0 "$4" "" "$conf"; then
+      rm -f "$new_routes"
+      release_endpoint_routes_lock
+      return 1
     fi
-  done
+  else
+    if iface_running "$iface"; then
+      add_runtime_endpoint_routes "$iface" "$new_routes" 1 || true
+    fi
+    grep -i '^[[:space:]]*Endpoint[[:space:]]*=' "$conf" | while IFS= read -r line; do
+      endpoint=$(printf '%s\n' "$line" | tr -d '\r' | sed 's/#.*$//; s/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//')
+      host=$(endpoint_host "$endpoint")
+      if is_ipv4 "$host"; then
+        add_endpoint_route 4 "$iface" "$host" "$new_routes"
+      elif is_ipv6 "$host"; then
+        add_endpoint_route 6 "$iface" "$host" "$new_routes"
+      else
+        endpoint_addr=$(resolve_host "$host")
+        if is_ipv4 "$endpoint_addr"; then
+          add_endpoint_route 4 "$iface" "$endpoint_addr" "$new_routes"
+        elif is_ipv6 "$endpoint_addr"; then
+          add_endpoint_route 6 "$iface" "$endpoint_addr" "$new_routes"
+        fi
+      fi
+    done
+  fi
 
   delete_stale_endpoint_routes "$old_routes" "$new_routes"
   if ! mv "$new_routes" "$old_routes"; then
@@ -856,6 +896,10 @@ refresh_endpoint_routes() {
 }
 
 repair_endpoint_routes() {
+  tunnel_operation repair "${1:-}" "${2:-0}"
+}
+
+repair_endpoint_routes_locked() {
   filter="$1"
   force_refresh="${2:-0}"
   any_route_changed=0
@@ -864,6 +908,8 @@ repair_endpoint_routes() {
     iface=$(basename "$conf" .conf)
     [ -n "$filter" ] && [ "$filter" != "$iface" ] && continue
     iface_running "$iface" || continue
+    repair_iface_addresses "$iface" "$conf" || continue
+    [ "$iface_addresses_changed" = 0 ] || any_route_changed=1
 
     old_routes=$(endpoint_routes_file "$iface")
     new_routes="${old_routes}.tmp"
@@ -893,7 +939,7 @@ repair_endpoint_routes() {
     # IPv4 Wi-Fi -> IPv6-only 5G), re-resolve domain endpoints immediately.
     if [ -f "$missing_marker" ]; then
       rm -f "$missing_marker"
-      reresolve_dns "$iface" >/dev/null 2>&1 || true
+      reresolve_dns_locked "$iface" >/dev/null 2>&1 || true
     fi
   done
   sync_policy_rules
@@ -965,6 +1011,45 @@ extract_interface_field() {
   ' "$conf_path"
 }
 
+# Called under the interface lifecycle lock for a running tunnel only. Filter
+# by a full host prefix so iproute2 compares the binary address (including
+# alternate valid IPv6 spellings); then check the configured prefix length.
+repair_iface_addresses() {
+  address_iface="$1"
+  iface_addresses_changed=0
+  address_list=$(extract_interface_field "$2" address) || return 1
+  while IFS= read -r want_addr; do
+    [ -n "$want_addr" ] || continue
+    case "$want_addr" in
+      *:*) address_family=6; host_bits=128 ;;
+      *)   address_family=4; host_bits=32 ;;
+    esac
+    case "$want_addr" in
+      */*) want_bits=${want_addr##*/} ;;
+      *)   want_bits=$host_bits ;;
+    esac
+    if ! addr_matches=$(ip "-$address_family" addr show dev "$address_iface" to "${want_addr%/*}/$host_bits" 2>>"$log_file"); then
+      wg_log "$address_iface" "failed to check IPv$address_family Address $want_addr"
+      return 1
+    fi
+    if printf '%s\n' "$addr_matches" | awk -v bits="$want_bits" '
+      $1 == "inet" || $1 == "inet6" { split($2, a, "/"); if (a[2] == bits) found = 1 }
+      END { exit !found }
+    '; then
+      continue
+    fi
+    if ! ip "-$address_family" addr replace "$want_addr" dev "$address_iface" 2>>"$log_file"; then
+      wg_log "$address_iface" "failed to restore IPv$address_family Address $want_addr"
+      return 1
+    fi
+    iface_addresses_changed=1
+    wg_log "$address_iface" "restored missing IPv$address_family Address $want_addr"
+  done <<EOF
+$(printf '%s\n' "$address_list" | tr ',' '\n')
+EOF
+  return 0
+}
+
 has_policy_rule() {
   family="$1"
   ip "-$family" rule show 2>/dev/null | awk '
@@ -983,7 +1068,7 @@ has_policy_rule() {
 ensure_policy_rule() {
   family="$1"
   has_policy_rule "$family" && return 0
-  ip "-$family" rule add from all lookup main pref 1 2>>"$log_file"
+  ip "-$family" rule add from all lookup main pref 1 2>>"$log_file" || has_policy_rule "$family"
 }
 
 remove_policy_rule() {
@@ -1028,17 +1113,19 @@ any_running_uses_family() {
 }
 
 sync_policy_rules() {
+  policy_status=0
   if any_running_uses_family 4; then
-    ensure_policy_rule 4
+    ensure_policy_rule 4 || policy_status=1
   else
     remove_policy_rule 4
   fi
 
   if any_running_uses_family 6; then
-    ensure_policy_rule 6
+    ensure_policy_rule 6 || policy_status=1
   else
     remove_policy_rule 6
   fi
+  return "$policy_status"
 }
 
 add_allowed_ip_route() {
@@ -1066,15 +1153,23 @@ add_allowed_ip_route() {
 
 add_allowed_ip_routes() {
   route_iface="$1"
-  $WG show "$route_iface" allowed-ips 2>/dev/null | while read -r _ ips; do
+  allowed_rows=$("$WG" show "$route_iface" allowed-ips 2>>"$log_file") || return 1
+  while read -r _ ips; do
     for cidr in $ips; do
       [ "$cidr" = "(none)" ] && continue
       case "$cidr" in
-        *:*) add_allowed_ip_route 6 "$cidr" "$route_iface" ;;
-        *)   add_allowed_ip_route 4 "$cidr" "$route_iface" ;;
+        *:*) route_family=6 ;;
+        *)   route_family=4 ;;
       esac
+      if ! add_allowed_ip_route "$route_family" "$cidr" "$route_iface"; then
+        wg_log "$route_iface" "failed to install AllowedIPs route $cidr"
+        return 1
+      fi
     done
-  done
+  done <<EOF
+$allowed_rows
+EOF
+  return 0
 }
 
 # --- Android DNS Resolver Cache Flush & Pixel/AOSP Connectivity Revalidation ---
@@ -1154,9 +1249,9 @@ flush_android_dns_cache() {
       case "$netid" in
         *[!0-9]*) continue ;;
       esac
-      # Android 10+ com.android.resolv frozen stable AIDL: IDnsResolver.flushNetworkCache(int netId) = #10
+      # Android 10+ com.android.resolv frozen stable AIDL: IDnsResolver.flushNetworkCache(int netId) = transaction 11 (#10 is setLogSeverity)
       if command -v service >/dev/null 2>&1; then
-        service call dnsresolver 10 i32 "$netid" >/dev/null 2>&1 || true
+        service call dnsresolver 11 i32 "$netid" >/dev/null 2>&1 || true
       fi
       if command -v ndc >/dev/null 2>&1; then
         ndc resolver flushnet "$netid" >/dev/null 2>&1 || true
@@ -1194,42 +1289,9 @@ EOF
   return 0
 }
 
-# --- Android Captive Portal Probe Preset (fixes Pixel "!" before/without tunnel in China) ---
+# --- Legacy cleanup: earlier builds could override Android's connectivity-check URLs ---
 
-captive_backup_file="$wg_data/captive_portal.backup"
-
-get_captive_portal_mode() {
-  if ! command -v settings >/dev/null 2>&1; then
-    echo "default"
-    return 0
-  fi
-  cp_mode=$(settings get global captive_portal_mode 2>/dev/null | tr -d '\r\n ')
-  cp_https=$(settings get global captive_portal_https_url 2>/dev/null | tr -d '\r\n ')
-  if [ "$cp_mode" = "0" ]; then
-    echo "ignore"
-    return 0
-  fi
-  case "$cp_https" in
-    *connect.rom.miui.com*|*qualcomm.cn*|*hicloud.com*|*v2ex.co*)
-      echo "cn"
-      return 0
-      ;;
-  esac
-  echo "default"
-}
-
-save_captive_portal_backup() {
-  [ -f "$captive_backup_file" ] && return 0
-  command -v settings >/dev/null 2>&1 || return 0
-  mkdir -p "$wg_data"
-  orig_mode=$(settings get global captive_portal_mode 2>/dev/null | tr -d '\r\n')
-  orig_https=$(settings get global captive_portal_https_url 2>/dev/null | tr -d '\r\n')
-  orig_http=$(settings get global captive_portal_http_url 2>/dev/null | tr -d '\r\n')
-  orig_fb=$(settings get global captive_portal_fallback_url 2>/dev/null | tr -d '\r\n')
-  orig_ofb=$(settings get global captive_portal_other_fallback_urls 2>/dev/null | tr -d '\r\n')
-  printf "ORIG_MODE='%s'\nORIG_HTTPS='%s'\nORIG_HTTP='%s'\nORIG_FB='%s'\nORIG_OFB='%s'\n" \
-    "$orig_mode" "$orig_https" "$orig_http" "$orig_fb" "$orig_ofb" > "$captive_backup_file"
-}
+legacy_captive_backup="$wg_data/captive_portal.backup"
 
 restore_setting_global() {
   rs_key="$1"
@@ -1240,55 +1302,23 @@ restore_setting_global() {
   esac
 }
 
-set_captive_portal_mode() {
-  want_cp="$1"
-  command -v settings >/dev/null 2>&1 || { echo "settings command not found" >&2; return 1; }
-  case "$want_cp" in
-    cn)
-      save_captive_portal_backup
-      settings put global captive_portal_mode 1 >/dev/null 2>&1
-      settings put global captive_portal_https_url "https://connect.rom.miui.com/generate_204" >/dev/null 2>&1
-      settings put global captive_portal_http_url "http://connect.rom.miui.com/generate_204" >/dev/null 2>&1
-      settings put global captive_portal_fallback_url "http://connectivitycheck.platform.hicloud.com/generate_204" >/dev/null 2>&1
-      settings put global captive_portal_other_fallback_urls "http://www.qualcomm.cn/generate_204" >/dev/null 2>&1
-      wg_log net "captive portal probe set to cn (connect.rom.miui.com)"
-      ;;
-    ignore)
-      save_captive_portal_backup
-      settings put global captive_portal_mode 0 >/dev/null 2>&1
-      wg_log net "captive portal detection disabled (captive_portal_mode=0)"
-      ;;
-    default)
-      if [ -f "$captive_backup_file" ]; then
-        ORIG_MODE=""
-        ORIG_HTTPS=""
-        ORIG_HTTP=""
-        ORIG_FB=""
-        ORIG_OFB=""
-        # shellcheck disable=SC1090
-        . "$captive_backup_file" 2>/dev/null || true
-        restore_setting_global captive_portal_mode "$ORIG_MODE"
-        restore_setting_global captive_portal_https_url "$ORIG_HTTPS"
-        restore_setting_global captive_portal_http_url "$ORIG_HTTP"
-        restore_setting_global captive_portal_fallback_url "$ORIG_FB"
-        restore_setting_global captive_portal_other_fallback_urls "$ORIG_OFB"
-        rm -f "$captive_backup_file"
-      else
-        settings put global captive_portal_mode 1 >/dev/null 2>&1 || true
-        settings delete global captive_portal_https_url >/dev/null 2>&1 || true
-        settings delete global captive_portal_http_url >/dev/null 2>&1 || true
-        settings delete global captive_portal_fallback_url >/dev/null 2>&1 || true
-        settings delete global captive_portal_other_fallback_urls >/dev/null 2>&1 || true
-      fi
-      wg_log net "captive portal probe restored to system default"
-      ;;
-    *)
-      echo "Usage: wgksu captive-portal {status|default|cn|ignore}" >&2
-      return 1
-      ;;
-  esac
-  revalidate_unvalidated_networks 1 || true
-  return 0
+restore_legacy_captive_portal() {
+  [ -f "$legacy_captive_backup" ] || return 0
+  command -v settings >/dev/null 2>&1 || return 0
+  ORIG_MODE=""
+  ORIG_HTTPS=""
+  ORIG_HTTP=""
+  ORIG_FB=""
+  ORIG_OFB=""
+  # shellcheck disable=SC1090
+  . "$legacy_captive_backup" 2>/dev/null || true
+  restore_setting_global captive_portal_mode "$ORIG_MODE"
+  restore_setting_global captive_portal_https_url "$ORIG_HTTPS"
+  restore_setting_global captive_portal_http_url "$ORIG_HTTP"
+  restore_setting_global captive_portal_fallback_url "$ORIG_FB"
+  restore_setting_global captive_portal_other_fallback_urls "$ORIG_OFB"
+  rm -f "$legacy_captive_backup"
+  wg_log net "restored Android connectivity-check settings saved by an earlier version"
 }
 
 # --- Global Tunnel DNS Redirect (iptables/ip6tables DNAT + SNAT/MASQUERADE) ---
@@ -1385,6 +1415,151 @@ cleanup_dns_redirect() {
   cleanup_dns_iptables_family 4
   cleanup_dns_iptables_family 6
   rm -f "$wg_data/dns.active"
+  restore_underlay_dns
+}
+
+# --- Underlay DNS fill-in ---
+# Some carriers (seen on Pixel + Android 17) answer the data call with no DNS servers
+# (radio log: "DN-xxx: ConnectedState: Empty dns response"). netd's resolver then has no
+# nameserver for that netId and fails every lookup locally with ESRCH, before any packet
+# exists for the iptables DNS redirect to rewrite: apps see empty answers and
+# NetworkMonitor marks the network "!". VpnService clients hide this because the VPN
+# network carries its own DNS. While a tunnel with DNS = is up, give the *default*
+# network the tunnel DNS when (and only when) it has no DNS servers at all.
+
+underlay_dns_state_file="$wg_data/underlay_dns.injected"
+
+# stdin: `dumpsys dnsresolver`; stdout: "<netId> <empty|set> <iface[,iface]|->"
+dnsresolver_netid_blocks() {
+  awk '
+    function flush() {
+      if (id != "") print id, st, (ifs == "" ? "-" : ifs)
+      id = ""
+    }
+    /^NetId:[[:space:]]*[0-9]+/ { flush(); id = $2; st = "set"; ifs = ""; next }
+    /^[^[:space:]]/ { flush(); next }
+    id != "" && /No DNS servers defined/ { st = "empty" }
+    id != "" && /Interface names:/ {
+      s = $0
+      sub(/^.*\[/, "", s)
+      sub(/\].*$/, "", s)
+      gsub(/[,[:space:]]+/, ",", s)
+      sub(/^,/, "", s)
+      sub(/,$/, "", s)
+      ifs = s
+    }
+    END { flush() }
+  '
+}
+
+# IDnsResolver.setResolverConfiguration (binder transaction 3). Writes a minimal
+# ResolverParamsParcel: non-null marker, stable-parcelable size header, netId,
+# sampleValiditySeconds, successThreshold, minSamples, maxSamples, baseTimeoutMsec,
+# retryCount, servers[], domains[]. Later fields keep their AIDL defaults.
+dnsresolver_set_servers() {
+  ds_netid="$1"
+  shift
+  ds_count=0
+  ds_size=40
+  ds_args=""
+  for ds_s in "$@"; do
+    ds_bytes=$(( ((${#ds_s} + 1) * 2 + 3) / 4 * 4 ))
+    ds_size=$((ds_size + 4 + ds_bytes))
+    ds_count=$((ds_count + 1))
+    ds_args="$ds_args s16 $ds_s"
+  done
+  # shellcheck disable=SC2086
+  ds_out=$(service call dnsresolver 3 i32 1 i32 "$ds_size" i32 "$ds_netid" \
+    i32 1800 i32 25 i32 8 i32 64 i32 5000 i32 2 i32 "$ds_count" $ds_args i32 0 2>&1)
+  printf '%s\n' "$ds_out" | grep -Eq 'Parcel\([[:space:]]*(0x[0-9a-fA-F]+:[[:space:]]*)?00000000([[:space:]]|$)'
+}
+
+underlay_dns_servers() {
+  find_active_dns_targets
+  uds=""
+  [ -n "$active_dns4" ] && uds="$active_dns4"
+  # IPv6 tunnel DNS is only reachable when the ip6tables DNAT path is active
+  if [ -n "$active_dns6" ] && grep -qx 'V6_MODE=nat' "$wg_data/dns.active" 2>/dev/null; then
+    uds="${uds:+$uds }$active_dns6"
+  fi
+  printf '%s\n' "$uds"
+}
+
+ensure_underlay_dns() {
+  command -v service >/dev/null 2>&1 || return 0
+  command -v dumpsys >/dev/null 2>&1 || return 0
+  ud_servers=$(underlay_dns_servers)
+  [ -n "$ud_servers" ] || return 0
+  ud_blocks=$(dumpsys dnsresolver 2>/dev/null | dnsresolver_netid_blocks)
+  printf '%s\n' "$ud_blocks" | grep -q '^[0-9]* empty ' || return 0
+
+  ud_target=""
+  ud_iface=$(get_android_default_table 4)
+  [ -n "$ud_iface" ] || ud_iface=$(get_android_default_table 6)
+  if [ -n "$ud_iface" ]; then
+    ud_target=$(printf '%s\n' "$ud_blocks" | awk -v want="$ud_iface" '
+      $2 == "empty" {
+        n = split($3, a, ",")
+        for (i = 1; i <= n; i++) if (a[i] == want) { print $1; exit }
+      }
+    ')
+  fi
+  if [ -z "$ud_target" ]; then
+    ud_def=$(dumpsys connectivity 2>/dev/null | awk '/Active default network:[[:space:]]*[0-9]+/ { print $NF; exit }')
+    case "$ud_def" in
+      ""|*[!0-9]*) ud_def="" ;;
+    esac
+    if [ -n "$ud_def" ]; then
+      ud_target=$(printf '%s\n' "$ud_blocks" | awk -v want="$ud_def" '$1 == want && $2 == "empty" { print $1; exit }')
+    fi
+  fi
+  [ -n "$ud_target" ] || return 0
+
+  ud_fail_marker="${underlay_dns_state_file}.fail.${ud_target}"
+  # shellcheck disable=SC2086
+  if dnsresolver_set_servers "$ud_target" $ud_servers; then
+    mkdir -p "$wg_data"
+    {
+      grep -v "^${ud_target} " "$underlay_dns_state_file" 2>/dev/null
+      printf '%s %s\n' "$ud_target" "$ud_servers"
+    } > "${underlay_dns_state_file}.tmp"
+    mv -f "${underlay_dns_state_file}.tmp" "$underlay_dns_state_file"
+    rm -f "$ud_fail_marker"
+    flush_android_dns_cache "$ud_target"
+    wg_log net "netId $ud_target (${ud_iface:-default}) has no carrier DNS; filled in tunnel DNS $ud_servers"
+    return 0
+  fi
+  if [ ! -f "$ud_fail_marker" ]; then
+    mkdir -p "$wg_data"
+    : > "$ud_fail_marker"
+    wg_log net "netId $ud_target has no carrier DNS and filling in tunnel DNS failed"
+  fi
+  return 1
+}
+
+restore_underlay_dns() {
+  [ -f "$underlay_dns_state_file" ] || { rm -f "${underlay_dns_state_file}".fail.*; return 0; }
+  if command -v service >/dev/null 2>&1 && command -v dumpsys >/dev/null 2>&1; then
+    rd_dump=$(dumpsys dnsresolver 2>/dev/null)
+    while read -r rd_netid rd_servers; do
+      case "$rd_netid" in
+        ""|*[!0-9]*) continue ;;
+      esac
+      rd_first="${rd_servers%% *}"
+      [ -n "$rd_first" ] || continue
+      rd_block=$(printf '%s\n' "$rd_dump" | awk -v want="$rd_netid" '
+        /^NetId:[[:space:]]*[0-9]+/ { cur = ($2 == want); next }
+        /^[^[:space:]]/ { cur = 0 }
+        cur { print }
+      ')
+      # Only undo our own fill-in; leave whatever ConnectivityService has pushed since alone.
+      if printf '%s\n' "$rd_block" | grep -qwF "$rd_first"; then
+        dnsresolver_set_servers "$rd_netid" && \
+          wg_log net "removed tunnel DNS fill-in from netId $rd_netid"
+      fi
+    done < "$underlay_dns_state_file"
+  fi
+  rm -f "$underlay_dns_state_file" "${underlay_dns_state_file}".fail.*
 }
 
 find_active_dns_targets() {
@@ -1429,6 +1604,7 @@ sync_dns_redirect() {
 
   if [ -z "$active_dns4" ] && [ -z "$active_dns6" ]; then
     rm -f "$wg_data/dns.active"
+    restore_underlay_dns
     return 0
   fi
 
@@ -1575,6 +1751,9 @@ sync_dns_redirect() {
     wg_log "${active_dns4_iface:-${active_dns6_iface:-dns}}" \
       "global DNS redirect active (v4=${active_dns4:-none}[nat=${v4_nat_ok}], v6=${active_dns6:-none}[mode=${v6_mode}], dot_guard=${dot_guard})"
   fi
+
+  # Carriers that send no DNS leave netd with nothing to query: fill in the tunnel DNS
+  ensure_underlay_dns || true
   return 0
 }
 
@@ -1794,15 +1973,148 @@ check_autotunnel_start_guard() {
   return 2
 }
 
-# parse a .conf file and extract Interface/Peer sections
+# Called only for a link created by this start, before publishing DNS/policy.
+rollback_iface_setup() {
+  wg_log "$1" "startup failed at $2; rolling back interface"
+  printf '%s%s (%s)\n' "$msg_error_iface_setup" "$1" "$2" >&2
+  ip link del "$1" 2>>"$log_file" || wg_log "$1" "failed to remove incomplete interface"
+  # The route journal may include pre-existing/shared physical routes that
+  # merely matched. Only remove routes this start actually added.
+  delete_stale_endpoint_routes "$start_route_changes" /dev/null
+  rm -f "$start_route_changes"
+  [ "$start_routes_pinned" = 0 ] || rm -f "$(endpoint_routes_file "$1")"
+  rm -f "$wg_data/mtu.$1" "$wg_data/dns.$1"
+  # Leave the incomplete marker if the link couldn't be deleted.
+  ip link show "$1" >/dev/null 2>&1 || rm -f "$wg_data/.starting.$1"
+}
+
+# The endpoint lock only protects the route journal. Start/stop/restart must
+# also exclude repair and DNS workers for the *entire* transaction, including
+# rollback. Use a module-wide lock because policy rules and DNS are shared.
+tunnel_operation() {
+  require_endpoint_routes_lock "${2:-all}" || return 1
+  "$busybox" sh "$wgksu_self" tunnel-operation "$endpoint_routes_flock_backend" "$@"
+}
+
+# Run only in a dedicated BusyBox sh: Android mksh can close numbered FDs
+# when it launches flock. The worker runs foreground operations only.
+locked_tunnel_operation() {
+  exec 8>>"$wg_data/tunnel-state.lock.fd" || return 1
+  case "$1" in
+    busybox) "$busybox" flock 8 || return 1 ;;
+    system) flock 8 || return 1 ;;
+    *) return 1 ;;
+  esac
+  shift
+  # Keep FD 8 in this shell, not in Android services or other children.
+  dispatch_tunnel_operation "$@" 8>&-
+}
+
+dispatch_tunnel_operation() {
+  case "$1" in
+    start|stop)
+      if [ "${3:-}" = auto ]; then
+        # A stop/pause or network handoff may have won while we waited.
+        is_manual_paused "$2" && return 0
+        detect_network_state
+        [ "$(eval_autotunnel_decision "$2" "$net_transport" "$net_wifi_ssid" "$net_sim_slot")" = "$1" ] || return 0
+        autotunnel_guard_checked=1
+      fi
+      if [ "$1" = start ]; then
+        wg_up_locked "$wg_data/$2.conf" "$2"
+      else
+        [ "${3:-}" != manual ] || set_manual_pause "$2" 1
+        wg_down_locked "$2"
+      fi
+      ;;
+    restart) wg_down_locked "$2" && wg_up_locked "$wg_data/$2.conf" "$2" ;;
+    repair) repair_endpoint_routes_locked "$2" "$3" ;;
+    reresolve) reresolve_dns_locked "$2" ;;
+    check-dns) ensure_dns_redirect_intact ;;
+    check-underlay-dns) ensure_underlay_dns ;;
+    *) return 1 ;;
+  esac
+}
+
 wg_up() {
+  load_status_strings
+  if [ ! -f "$1" ]; then
+    echo "$msg_error_config_not_found$1"
+    return 1
+  fi
+  tunnel_operation start "$2" "${3:-}"
+}
+
+# Prepare the key-bearing file and try Android DNS before exposing any link.
+# Work in a subshell so the temporary file cleanup does not affect daemon traps.
+prepare_start_config() (
+  umask 077
+  raw_conf="${2}.raw"
+  trap 'rm -f "$raw_conf"' EXIT
+  trap 'exit 1' HUP INT TERM
+  # Backslash continuations below are part of the single-quoted awk program.
+  # shellcheck disable=SC1004
+  awk '
+    { gsub(/\r/, "") }
+    /^[[:space:]]*\[/ { print; next }
+    /^[[:space:]]*#/ { next }
+    /^[[:space:]]*$/ { print; next }
+    {
+      key = $1
+      gsub(/[[:space:]]*=.*/, "", key)
+      lk = tolower(key)
+      if (lk == "privatekey" || lk == "listenport" || lk == "fwmark" || \
+          lk == "publickey" || lk == "presharedkey" || lk == "allowedips" || \
+          lk == "persistentkeepalive") print
+      else if (lk == "endpoint") { sub(/^[^=]*=/, "Endpoint ="); print }
+    }
+  ' "$1" > "$raw_conf" || return 1
+
+  # pre-resolve domain endpoints (wg binary may not have working DNS)
+  while IFS= read -r line; do
+    case "$line" in
+      "Endpoint ="*)
+        ep=$(printf '%s\n' "$line" | sed 's/#.*$//; s/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//')
+        host=$(endpoint_host "$ep")
+        port=$(endpoint_port "$ep")
+        if ! is_ipv4 "$host" && ! is_ipv6 "$host"; then
+          resolved=$(resolve_host "$host") || resolved=""
+          if [ -n "$resolved" ]; then
+            line="Endpoint = $(format_endpoint "$resolved" "$port")"
+          else
+            wg_log "$3" "system DNS could not resolve endpoint $host; trying wg resolver once"
+          fi
+        fi
+        ;;
+    esac
+    printf '%s\n' "$line" || return 1
+  done < "$raw_conf" > "$2"
+)
+
+# parse a .conf file and extract Interface/Peer sections
+wg_up_locked() {
   load_status_strings
   conf="$1"
   iface="$2"
+  restore_legacy_captive_portal
 
   if ip link show "$iface" >/dev/null 2>&1; then
-    echo "$iface$msg_iface_already_up"
-    return
+    # Never take over/delete an unrelated interface with the same name.
+    if ! "$WG" show "$iface" >/dev/null 2>&1; then
+      wg_log "$iface" "cannot start: name already in use by a non-WireGuard link"
+      echo "$msg_error_interface_create" >&2
+      return 1
+    fi
+    if iface_running "$iface"; then
+      repair_iface_addresses "$iface" "$conf" || return 1
+      set_manual_pause "$iface" 0
+      echo "$iface$msg_iface_already_up"
+      return 0
+    fi
+    wg_log "$iface" "removing incomplete WireGuard link before start"
+    wg_down_locked "$iface" || return 1
+    conf="$1"
+    iface="$2"
   fi
 
   if [ ! -f "$conf" ]; then
@@ -1830,82 +2142,50 @@ wg_up() {
     echo "$msg_error_peer_section_missing$conf"
     return 1
   fi
-  require_endpoint_routes_lock "$iface" || return 1
-
   # extract Interface fields (handles CRLF, multiple lines, tabs, inline comments)
   address=$(extract_interface_field "$conf" "address")
   dns=$(extract_interface_field "$conf" "dns")
   mtu=$(extract_interface_field "$conf" "mtu")
   mtu="${mtu##*,}"
 
-  # create interface
+  # Keep the link invisible during Android DNS lookups. If only wg's native
+  # resolver works, let it try once, without its minute-long EAI_AGAIN loop.
+  tmpconf=$(mktemp "$wg_data/.wg_${iface}.XXXXXX") || return 1
+  if ! prepare_start_config "$conf" "$tmpconf" "$iface"; then
+    rm -f "$tmpconf"
+    wg_log "$iface" "failed to prepare WireGuard configuration"
+    return 1
+  fi
+  if ! touch "$wg_data/.starting.$iface"; then
+    rm -f "$tmpconf"
+    return 1
+  fi
   if ! ip link add "$iface" type wireguard 2>>"$log_file"; then
+    rm -f "$tmpconf" "$wg_data/.starting.$iface"
     wg_log "$iface" "failed to create WireGuard interface (kernel support missing?)"
     echo "$msg_error_interface_create"
     return 1
   fi
+  configuring_iface="$iface"
 
-  # apply wg config (strip Interface-only fields, pass to wg setconf)
-  mkdir -p "$wg_data"
-  tmpconf="$wg_data/.wg_${iface}.conf.$$"
-  : > "$tmpconf"
-  chmod 600 "$tmpconf" 2>/dev/null || true
-  # Backslash continuations below are part of the single-quoted awk program.
-  # shellcheck disable=SC1004
-  awk '
-    { gsub(/\r/, "") }
-    /^[[:space:]]*\[/ { print; next }
-    /^[[:space:]]*#/ { next }
-    /^[[:space:]]*$/ { print; next }
-    {
-      key = $1
-      gsub(/[[:space:]]*=.*/, "", key)
-      lk = tolower(key)
-      if (lk == "privatekey" || lk == "listenport" || lk == "fwmark" || \
-          lk == "publickey" || lk == "presharedkey" || lk == "allowedips" || \
-          lk == "endpoint" || lk == "persistentkeepalive") print
-    }
-  ' "$conf" > "$tmpconf"
-
-  # pre-resolve domain endpoints (wg binary may not have working DNS)
-  while IFS= read -r line; do
-    case "$line" in
-      *[Ee]ndpoint*=*)
-        ep=$(printf '%s\n' "$line" | sed 's/#.*$//; s/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//')
-        host=$(endpoint_host "$ep")
-        port=$(endpoint_port "$ep")
-        if ! is_ipv4 "$host" && ! is_ipv6 "$host"; then
-          resolved=$(resolve_host "$host")
-          if [ -n "$resolved" ]; then
-            line="Endpoint = $(format_endpoint "$resolved" "$port")"
-          fi
-        fi
-        ;;
-    esac
-    printf '%s\n' "$line"
-  done < "$tmpconf" > "${tmpconf}.resolved"
-  chmod 600 "${tmpconf}.resolved" 2>/dev/null || true
-  mv "${tmpconf}.resolved" "$tmpconf"
-
-  if ! refresh_endpoint_routes "$tmpconf" "$iface"; then
+  start_route_changes="${tmpconf}.added"
+  start_routes_pinned=0
+  if ! WG_ENDPOINT_RESOLUTION_RETRIES=0 "$WG" setconf "$iface" "$tmpconf" 2>>"$log_file"; then
+    rm -f "$tmpconf"
+    wg_log "$iface" "wg setconf failed"
+    echo "$msg_error_wg_setconf$iface"
+    rollback_iface_setup "$iface" setconf
+    return 1
+  fi
+  if ! refresh_endpoint_routes "$tmpconf" "$iface" startup "$start_route_changes"; then
     rm -f "$tmpconf"
     wg_log "$iface" "failed to prepare endpoint routes; interface startup aborted"
     echo "$msg_error_endpoint_routes$iface"
-    ip link del "$iface" 2>/dev/null
+    rollback_iface_setup "$iface" "endpoint routes"
     return 1
   fi
-
-  $WG setconf "$iface" "$tmpconf" 2>>"$log_file"
-  wg_setconf_ret=$?
+  start_routes_pinned=1
   rm -f "$tmpconf"
-
-  if [ "$wg_setconf_ret" -ne 0 ]; then
-    wg_log "$iface" "wg setconf failed"
-    echo "$msg_error_wg_setconf$iface"
-    ip link del "$iface" 2>/dev/null
-    remove_endpoint_routes "$iface"
-    return 1
-  fi
 
   # ensure IPv6 is enabled on this interface when IPv6 addresses or AllowedIPs are configured
   iface_has_v6_config=0
@@ -1932,16 +2212,21 @@ wg_up() {
   fi
   sync_tunnel_mtu "$iface" "$mtu"
 
-  # set addresses (IPv4 and IPv6)
-  if [ -n "$address" ]; then
-    printf '%s\n' "$address" | tr ',' '\n' | while IFS= read -r addr; do
-      [ -n "$addr" ] || continue
-      case "$addr" in
-        *:*) ip -6 addr add "$addr" dev "$iface" 2>>"$log_file" ;;
-        *)   ip -4 addr add "$addr" dev "$iface" 2>>"$log_file" ;;
-      esac
-    done
-  fi
+  # Do not let a later successful address hide an earlier failure. Keep the
+  # loop in this shell so return aborts the whole start, not a pipeline child.
+  while IFS= read -r addr; do
+    [ -n "$addr" ] || continue
+    case "$addr" in
+      *:*) addr_family=6 ;;
+      *)   addr_family=4 ;;
+    esac
+    if ! ip "-$addr_family" addr add "$addr" dev "$iface" 2>>"$log_file"; then
+      rollback_iface_setup "$iface" "IPv$addr_family Address $addr"
+      return 1
+    fi
+  done <<EOF
+$(printf '%s\n' "$address" | tr ',' '\n')
+EOF
 
   # loose reverse-path filtering on tunnel interface avoids false drops with Android policy routing
   if [ -w "/proc/sys/net/ipv4/conf/$iface/rp_filter" ]; then
@@ -1949,10 +2234,26 @@ wg_up() {
   fi
 
   # bring up
-  ip link set "$iface" up 2>>"$log_file"
+  if ! ip link set "$iface" up 2>>"$log_file"; then
+    rollback_iface_setup "$iface" "link up"
+    return 1
+  fi
 
   # add routes for AllowedIPs (IPv4 and IPv6)
-  add_allowed_ip_routes "$iface"
+  if ! add_allowed_ip_routes "$iface"; then
+    rollback_iface_setup "$iface" "AllowedIPs"
+    return 1
+  fi
+
+  # Don't publish DNS if Android cannot reach the tunnel routes. Preserve
+  # the remaining tunnels' rules if one family's setup failed.
+  if ! sync_policy_rules; then
+    rollback_iface_setup "$2" "policy routing"
+    sync_policy_rules
+    return 1
+  fi
+
+  rm -f "$start_route_changes"
 
   # DNS (legacy system property + global iptables/ip6tables tunnel DNS redirect)
   if [ -n "$dns" ]; then
@@ -1970,9 +2271,6 @@ wg_up() {
     rm -f "$wg_data/dns.${iface}"
   fi
 
-  # routing policy (IPv4 and IPv6, idempotent across multiple interfaces)
-  sync_policy_rules
-
   # clamp TCP MSS on tunnel interfaces to prevent TLS/HTTPS PMTU blackholes on cellular links
   sync_mss_clamping
 
@@ -1985,24 +2283,35 @@ wg_up() {
   # clear Pixel/Android "No Internet" (!) state if NetworkMonitor failed before tunnel came up
   revalidate_unvalidated_networks 0 || true
 
-  echo "$iface$msg_iface_up"
+  rm -f "$wg_data/.starting.$2" || return 1
+  echo "$2$msg_iface_up"
 }
 
 wg_down() {
+  tunnel_operation stop "$1" "${2:-}"
+}
+
+wg_down_locked() {
   load_status_strings
   iface="$1"
+  restore_legacy_captive_portal
 
   if ! ip link show "$iface" >/dev/null 2>&1; then
-    rm -f "$wg_data/dns.${iface}" "$wg_data/mtu.${iface}"
+    rm -f "$wg_data/dns.${iface}" "$wg_data/mtu.${iface}" "$wg_data/.starting.$iface"
+    [ ! -f "$(endpoint_routes_file "$iface")" ] || remove_endpoint_routes "$iface"
+    sync_policy_rules
     sync_mss_clamping
     sync_dns_redirect 1
     echo "$iface$msg_iface_not_up"
     return
   fi
 
-  rm -f "$wg_data/dns.${iface}" "$wg_data/mtu.${iface}"
-  ip link set "$iface" down 2>/dev/null
-  ip link del "$iface" 2>/dev/null
+  if ! "$WG" show "$iface" >/dev/null 2>&1; then
+    wg_log "$iface" "refusing to remove a non-WireGuard link"
+    return 1
+  fi
+  ip link del "$iface" 2>>"$log_file" || return 1
+  rm -f "$wg_data/dns.${iface}" "$wg_data/mtu.${iface}" "$wg_data/.starting.$iface"
   remove_endpoint_routes "$iface"
   sync_policy_rules
   sync_mss_clamping
@@ -2020,7 +2329,11 @@ list_configs() {
 
 # --- interface status ---
 iface_running() {
-  ip link show "$1" >/dev/null 2>&1
+  [ "$configuring_iface" = "$1" ] || [ ! -f "$wg_data/.starting.$1" ] || return 1
+  # WireGuard links exist (and appear in wg show interfaces) before any IP
+  # is configured. Administrative UP, not operstate (usually UNKNOWN), is
+  # set only after all configured addresses have been assigned.
+  ip link show "$1" 2>/dev/null | grep -Eq '<([^>]*,)?UP(,[^>]*)?>'
 }
 
 any_running() {
@@ -2133,11 +2446,13 @@ start_all() {
 }
 
 stop_all() {
+  stop_status=0
   for conf in "$wg_data"/*.conf; do
     [ -f "$conf" ] || continue
     iface=$(basename "$conf" .conf)
-    iface_running "$iface" && wg_down "$iface"
+    wg_down "$iface" manual || stop_status=1
   done
+  return "$stop_status"
 }
 
 show_status() {
@@ -2242,6 +2557,10 @@ resolve_host() {
 
 # re-resolve domain endpoints for running interfaces, update if IP changed
 reresolve_dns() {
+  tunnel_operation reresolve "${1:-}"
+}
+
+reresolve_dns_locked() {
   filter="$1"
   for conf in "$wg_data"/*.conf; do
     [ -f "$conf" ] || continue
@@ -2789,9 +3108,14 @@ any_autotunnel_enabled() {
 }
 
 auto_tunnel_apply() {
-  filter="$1"
   detect_network_state
-  changed=0
+  auto_tunnel_apply_detected "$1"
+}
+
+auto_tunnel_apply_detected() {
+  filter="$1"
+  at_apply_changed=0
+  at_apply_rc=0
 
   if [ "$net_transport" = "wifi" ]; then
     net_label="wifi:${net_wifi_ssid:-unknown}"
@@ -2816,28 +3140,31 @@ auto_tunnel_apply() {
       start)
         if ! iface_running "$iface"; then
           wg_log "$iface" "auto-tunnel: starting ($net_label)"
-          autotunnel_guard_checked=1
-          if wg_up "$conf" "$iface" >> "$log_file" 2>&1; then
-            changed=1
+          if wg_up "$conf" "$iface" auto >> "$log_file" 2>&1; then
+            at_apply_changed=1
+          else
+            at_apply_rc=1
           fi
-          autotunnel_guard_checked=0
         fi
         ;;
       stop)
-        if iface_running "$iface"; then
+        if ip link show "$iface" >/dev/null 2>&1; then
           wg_log "$iface" "auto-tunnel: stopping ($net_label)"
-          wg_down "$iface" >> "$log_file" 2>&1
-          changed=1
+          if wg_down "$iface" auto >> "$log_file" 2>&1; then
+            at_apply_changed=1
+          else
+            at_apply_rc=1
+          fi
         fi
         ;;
     esac
   done
 
-  if [ "$changed" = "1" ]; then
+  if [ "$at_apply_changed" = "1" ]; then
     apply_stay_awake_runtime
     update_desc
   fi
-  return 0
+  return "$at_apply_rc"
 }
 
 autotunnel_daemon_running() {
@@ -2899,16 +3226,19 @@ auto_tunnel_watch() {
 
   last_net_key=""
   last_underlay_sig=""
+  reconcile_tick=0
   dns_check_tick=0
   reval_tick=0
   reval_attempts=0
   while :; do
+    refresh_routes=none
     has_running=0
     has_autotunnel=0
     any_running && has_running=1
     any_autotunnel_enabled && has_autotunnel=1
 
     if [ "$has_running" = "0" ] && [ "$has_autotunnel" = "0" ]; then
+      last_net_key=""
       last_underlay_sig=""
       dns_check_tick=0
       reval_tick=0
@@ -2927,14 +3257,7 @@ auto_tunnel_watch() {
         dns_check_tick=0
         reval_tick=0
         reval_attempts=0
-        if [ "$has_autotunnel" = "1" ]; then
-          detect_network_state
-          if [ "$net_transport" != "none" ] && { [ "$net_transport" != "wifi" ] || [ -n "$net_wifi_ssid" ]; }; then
-            last_net_key="${net_transport}|${net_wifi_ssid}|${net_sim_slot}"
-            auto_tunnel_apply ""
-          fi
-        fi
-        repair_endpoint_routes "" 1
+        refresh_routes=force
       elif [ -z "$last_underlay_sig" ]; then
         last_underlay_sig="$underlay_sig"
         reval_tick=0
@@ -2943,7 +3266,7 @@ auto_tunnel_watch() {
         dns_check_tick=$((dns_check_tick + 1))
         if [ "$dns_check_tick" -ge 10 ]; then
           dns_check_tick=0
-          ensure_dns_redirect_intact
+          tunnel_operation check-dns
         fi
         # Clear stuck Pixel/Android "!" unvalidated state right after boot or network handoff.
         # Android NetworkMonitor ignores forceReevaluation until IGNORE_REEVALUATE_ATTEMPTS (5)
@@ -2952,6 +3275,8 @@ auto_tunnel_watch() {
         reval_tick=$((reval_tick + 1))
         if [ "$reval_tick" -ge 2 ]; then
           reval_tick=0
+          # ConnectivityService may re-push an empty DNS config at any time; re-fill it
+          tunnel_operation check-underlay-dns || true
           if [ -n "$(get_android_unvalidated_netids)" ]; then
             reval_attempts=$((reval_attempts + 1))
             if [ "$reval_attempts" -le 15 ] || [ $((reval_attempts % 5)) -eq 0 ]; then
@@ -2963,6 +3288,7 @@ auto_tunnel_watch() {
         fi
       fi
     else
+      last_underlay_sig=""
       reval_tick=0
       reval_attempts=0
     fi
@@ -2970,21 +3296,33 @@ auto_tunnel_watch() {
     # 2. Auto-tunnel watcher (Wi-Fi SSID include/exclude & dual-SIM transitions)
     if [ "$has_autotunnel" = "1" ]; then
       detect_network_state
-      if [ "$net_transport" = "wifi" ] && [ -z "$net_wifi_ssid" ]; then
-        sleep 3
-        continue
-      fi
-      if [ "$net_transport" != "none" ]; then
+      if [ "$net_transport" != "none" ] && { [ "$net_transport" != "wifi" ] || [ -n "$net_wifi_ssid" ]; }; then
         net_key="${net_transport}|${net_wifi_ssid}|${net_sim_slot}"
-        if [ "$net_key" != "$last_net_key" ]; then
+        reconcile_tick=$((reconcile_tick + 1))
+        # Android may report the new network before its DNS/routes are ready.
+        # Reconcile even an unchanged network every ~30s; healthy/paused links
+        # cost only a state check. Real handoffs still get an immediate attempt.
+        if [ "$net_key" != "$last_net_key" ] || [ "$refresh_routes" = force ] || [ "$reconcile_tick" -ge 10 ]; then
+          if [ "$net_key" != "$last_net_key" ] && [ "$refresh_routes" != force ]; then
+            refresh_routes=normal
+          fi
           last_net_key="$net_key"
-          auto_tunnel_apply ""
-          # Ensure routes are fresh immediately after any auto-tunnel transition
-          any_running && repair_endpoint_routes ""
-          sync_status_notification
+          reconcile_tick=0
+          auto_tunnel_apply_detected "" || true
+          if [ "$at_apply_changed" = 1 ] && [ "$refresh_routes" = none ]; then
+            refresh_routes=normal
+          fi
         fi
+      else
+        last_net_key=""
       fi
+    else
+      last_net_key=""
     fi
+    case "$refresh_routes" in
+      force) any_running && repair_endpoint_routes "" 1 ;;
+      normal) any_running && repair_endpoint_routes ""; sync_status_notification ;;
+    esac
 
     sleep 3
   done
@@ -3366,11 +3704,6 @@ handle_notif_action() {
       fi
       ;;
     stop)
-      for mp_conf in "$wg_data"/*.conf; do
-        [ -f "$mp_conf" ] || continue
-        mp_if=$(basename "$mp_conf" .conf)
-        set_manual_pause "$mp_if" 1
-      done
       stop_all >/dev/null 2>&1 || true
       apply_stay_awake_runtime
       update_desc
@@ -3467,6 +3800,10 @@ case "$1" in
   endpoint-route-lock-holder)
     endpoint_routes_lock_holder "$2" "$3" "$4" "$5" "$6" "$7" "$8"
     ;;
+  tunnel-operation)
+    shift
+    locked_tunnel_operation "$@"
+    ;;
   start)
     command_status=0
     if [ -n "$2" ]; then
@@ -3481,30 +3818,27 @@ case "$1" in
     exit "$command_status"
     ;;
   stop)
+    command_status=0
     if [ -n "$2" ]; then
-      set_manual_pause "$2" 1
-      wg_down "$2"
+      wg_down "$2" manual || command_status=$?
     else
-      for mp_conf in "$wg_data"/*.conf; do
-        [ -f "$mp_conf" ] || continue
-        mp_if=$(basename "$mp_conf" .conf)
-        set_manual_pause "$mp_if" 1
-      done
-      stop_all
+      stop_all || command_status=$?
     fi
     apply_stay_awake_runtime
     update_desc
     auto_tunnel_ensure_daemon
     notif_ensure_daemon
+    exit "$command_status"
     ;;
   restart)
     command_status=0
     if [ -n "$2" ]; then
-      wg_down "$2"
-      wg_up "$wg_data/$2.conf" "$2" || command_status=$?
+      tunnel_operation restart "$2" || command_status=$?
     else
-      stop_all
-      start_all || command_status=$?
+      for conf in "$wg_data"/*.conf; do
+        [ -f "$conf" ] || continue
+        tunnel_operation restart "$(basename "$conf" .conf)" || command_status=1
+      done
     fi
     apply_stay_awake_runtime
     update_desc
@@ -3573,13 +3907,6 @@ case "$1" in
     ;;
   revalidate-net)
     revalidate_unvalidated_networks 0 || true
-    ;;
-  captive-portal)
-    case "$2" in
-      status|"") get_captive_portal_mode ;;
-      default|cn|ignore) set_captive_portal_mode "$2" ;;
-      *) echo "Usage: wgksu captive-portal {status|default|cn|ignore}" >&2; exit 1 ;;
-    esac
     ;;
   notification)
     case "$2" in

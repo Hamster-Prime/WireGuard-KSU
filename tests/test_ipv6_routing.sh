@@ -37,18 +37,30 @@ case "$cmd" in
   setconf)
     iface="$1"
     conf="$2"
+    if [ -f "$state/fail-slow-setconf" ]; then
+      rm "$state/fail-slow-setconf"
+      : > "$state/inside-setconf"
+      n=0
+      while [ ! -f "$state/release-setconf" ]; do
+        n=$((n + 1)); [ "$n" -lt 200 ] || exit 1
+        sleep 0.05
+      done
+      exit 1
+    fi
     cp "$conf" "$state/ifaces/$iface.wgconf"
     ;;
   show)
     if [ "${1:-}" = "interfaces" ]; then
-      for f in "$state/ifaces"/*.up; do
+      for f in "$state/ifaces"/*.exists; do
         [ -f "$f" ] || continue
-        basename "$f" .up
+        basename "$f" .exists
       done
       exit 0
     fi
     iface="$1"
     sub="${2:-}"
+    [ -f "$state/ifaces/$iface.exists" ] || exit 1
+    [ -n "$sub" ] || exit 0
     conf="$state/ifaces/$iface.wgconf"
     [ -f "$conf" ] || exit 1
     case "$sub" in
@@ -82,6 +94,11 @@ cat > "$test_bin/ip" <<'EOF'
 state="$WGKSU_TEST_STATE"
 log="$WGKSU_TEST_IP_LOG"
 printf 'ip %s\n' "$*" >> "$log"
+if [ -f "$state/reject-ip-prefix" ]; then
+  case "$*" in
+    "$(cat "$state/reject-ip-prefix")"*) echo "RTNETLINK answers: Network is down" >&2; exit 2 ;;
+  esac
+fi
 
 family=4
 case "${1:-}" in
@@ -100,10 +117,13 @@ case "$obj" in
       show)
         iface="$1"
         [ -f "$state/ifaces/$iface.exists" ] || exit 1
-        printf '10: %s: <POINTOPOINT,NOARP,UP> mtu 1420\n' "$iface"
+        up_flag=""
+        [ ! -f "$state/ifaces/$iface.up" ] || up_flag=",UP"
+        printf '10: %s: <POINTOPOINT,NOARP%s> mtu 1420\n' "$iface" "$up_flag"
         ;;
       add)
         iface="$1"
+        [ ! -f "$state/ifaces/$iface.exists" ] || exit 2
         : > "$state/ifaces/$iface.exists"
         ;;
       set)
@@ -117,7 +137,7 @@ case "$obj" in
       del)
         iface="$1"
         rm -f "$state/ifaces/$iface.exists" "$state/ifaces/$iface.up" \
-          "$state/ifaces/$iface.addr4" "$state/ifaces/$iface.addr6"
+          "$state/ifaces/$iface.addr4" "$state/ifaces/$iface.addr6" "$state/ifaces/$iface.wgconf"
         for rf in "$state/routes4.main" "$state/routes6.main"; do
           [ -f "$rf" ] || continue
           grep -v " dev $iface" "$rf" > "$rf.tmp" || true
@@ -130,7 +150,7 @@ case "$obj" in
     act="${1:-}"
     shift || true
     case "$act" in
-      add)
+      add|replace)
         addr="$1"
         iface="$3"
         if [ "$family" = "6" ]; then
@@ -159,10 +179,20 @@ case "$obj" in
             *) iface="$arg"; break ;;
           esac
         done
-        if [ "$family" = "6" ]; then
-          cat "$state/ifaces/$iface.addr6" 2>/dev/null || true
+        afile="$state/ifaces/$iface.addr$family"
+        [ -f "$afile" ] || exit 0
+        if [ "${3:-}" = to ]; then
+          # The real ip compares binary addresses, not the config's spelling.
+          python3 - "$afile" "$4" <<'PY'
+import ipaddress, sys
+net = ipaddress.ip_network(sys.argv[2], strict=False)
+with open(sys.argv[1]) as rows:
+    for row in rows:
+        if ipaddress.ip_interface(row.split()[1]).ip in net:
+            print(row, end="")
+PY
         else
-          cat "$state/ifaces/$iface.addr4" 2>/dev/null || true
+          cat "$afile"
         fi
         ;;
     esac
@@ -359,5 +389,97 @@ run_wgksu start wg6 >/dev/null
 
 run_wgksu stop wg6 >/dev/null
 [ "$(wc -l < "$test_state/rules6")" -eq 0 ] || fail "IPv6-only stop left IPv6 policy rule behind"
+
+echo "6. Local address, link and AllowedIPs failures never publish a partial tunnel"
+cat > "$test_data/wg0.conf" <<'EOF'
+[Interface]
+PrivateKey = priv0
+Address = 10.0.0.2/32, fd00:1234::2/128
+DNS = 10.0.0.1
+
+[Peer]
+PublicKey = pub0
+Endpoint = 198.51.100.10:51820
+AllowedIPs = 0.0.0.0/0, ::/0
+EOF
+
+assert_setup_failure() {
+  printf '%s\n' "$1" > "$test_state/reject-ip-prefix"
+  if run_wgksu start wg0 > "$test_tmp/failed-start" 2>&1; then
+    fail "start claimed success after $1 failed"
+  fi
+  grep -Fq "$2" "$test_data/error.log" || fail "log didn't identify stage $2"
+  [ ! -e "$test_state/ifaces/wg0.exists" ] || fail "left an incomplete interface after $1"
+  if [ -e "$test_data/mtu.wg0" ] || [ -e "$test_data/dns.wg0" ]; then fail "left per-interface settings"; fi
+  [ ! -e "$test_data/endpoint-routes.wg0" ] || fail "left endpoint route ownership"
+  if grep -Eq '^198\.51\.100\.10/32| dev wg0( |$)' "$test_state/routes4.main" "$test_state/routes6.main"; then
+    fail "left endpoint/tunnel routes after $1"
+  fi
+  if [ -s "$test_state/rules4" ] || [ -s "$test_state/rules6" ]; then fail "activated policy before setup completed"; fi
+}
+assert_setup_failure "-4 addr add 10.0.0.2/32 dev wg0" "startup failed at IPv4 Address 10.0.0.2/32"
+assert_setup_failure "-6 addr add fd00:1234::2/128 dev wg0" "startup failed at IPv6 Address fd00:1234::2/128"
+assert_setup_failure "link set wg0 up" "startup failed at link up"
+assert_setup_failure "-4 route replace 0.0.0.0/0 dev wg0" "failed to install AllowedIPs route 0.0.0.0/0"
+assert_setup_failure "-6 route replace ::/0 dev wg0" "failed to install AllowedIPs route ::/0"
+assert_setup_failure "-6 rule add from all lookup main" "startup failed at policy routing"
+
+rm -f "$test_state/reject-ip-prefix"
+run_wgksu start wg0 >/dev/null || fail "could not retry after transient setup failure"
+grep -Fq '10.0.0.2/32' "$test_state/ifaces/wg0.addr4" || fail "retry didn't restore IPv4"
+grep -Fq 'fd00:1234::2/128' "$test_state/ifaces/wg0.addr6" || fail "retry didn't restore IPv6"
+
+echo "7. A running tunnel recovers lost addresses without replacing healthy ones"
+printf '    inet 10.0.0.99/32 scope global wg0\n' > "$test_state/ifaces/wg0.addr4"
+printf '    inet6 fd00:1234:0:0:0:0:0:2/128 scope global wg0\n' > "$test_state/ifaces/wg0.addr6"
+: > "$ip_log"
+run_wgksu start wg0 >/dev/null
+grep -Fq 'ip -4 addr replace 10.0.0.2/32 dev wg0' "$ip_log" || fail "start skipped lost IPv4 on existing interface"
+if grep -Fq 'ip -6 addr replace' "$ip_log"; then fail "replaced a healthy IPv6 with an equivalent spelling"; fi
+grep -Fq '10.0.0.99/32' "$test_state/ifaces/wg0.addr4" || fail "clobbered unrelated address"
+
+: > "$test_state/ifaces/wg0.addr6"
+: > "$ip_log"
+run_wgksu repair-routes wg0 >/dev/null
+grep -Fq 'ip -6 addr replace fd00:1234::2/128 dev wg0' "$ip_log" || fail "periodic repair didn't restore lost IPv6"
+if grep -Fq 'ip -4 addr replace' "$ip_log"; then fail "periodic repair replaced a healthy IPv4"; fi
+: > "$ip_log"
+run_wgksu repair-routes wg0 >/dev/null
+if grep -q ' addr replace ' "$ip_log"; then fail "healthy periodic repair churned interface addresses"; fi
+
+echo "8. A failed start cannot roll back a concurrent manual restart"
+run_wgksu stop wg0 >/dev/null
+: > "$test_state/fail-slow-setconf"
+run_wgksu start wg0 > "$test_tmp/slow-result" 2>&1 &
+first_start=$!
+n=0
+while [ ! -f "$test_state/inside-setconf" ]; do
+  n=$((n + 1)); [ "$n" -lt 100 ] || fail "slow start never entered setconf"
+  sleep 0.05
+done
+run_wgksu status > "$test_tmp/partial-status"
+grep -Fq 'wg0 is down' "$test_tmp/partial-status" || fail "bare WireGuard link advertised as up"
+# Verify the worker still holds the transaction lock while wg is running,
+# not merely across the link-add or journal update.
+if flock -n "$test_data/tunnel-state.lock.fd" true; then fail "no lock during setconf"; fi
+run_wgksu restart wg0 > "$test_tmp/restart-result" 2>&1 &
+second_start=$!
+: > "$test_state/release-setconf"
+if wait "$first_start"; then fail "first start swallowed the setconf error"; fi
+wait "$second_start" || fail "queued restart failed"
+[ -f "$test_state/ifaces/wg0.up" ] || fail "old rollback removed restarted tunnel"
+grep -Fq '10.0.0.2/32' "$test_state/ifaces/wg0.addr4" || fail "restarted tunnel is missing its IP"
+
+echo "9. Starting with an interrupted (DOWN) WireGuard link rebuilds it"
+rm "$test_state/ifaces/wg0.up" "$test_state/ifaces/wg0.addr4"
+run_wgksu start wg0 >/dev/null
+[ -f "$test_state/ifaces/wg0.up" ] || fail "partial link was mistaken for an active tunnel"
+grep -Fq '10.0.0.2/32' "$test_state/ifaces/wg0.addr4" || fail "partial link not reconfigured"
+
+echo "10. An interrupted start past link-up is not published either"
+: > "$test_data/.starting.wg0"
+run_wgksu status | grep -Fq 'wg0 is down' || fail "interrupted transaction reported up"
+run_wgksu start wg0 >/dev/null
+[ ! -f "$test_data/.starting.wg0" ] || fail "interrupted start wasn't recovered"
 
 echo "all IPv6 routing tests passed"

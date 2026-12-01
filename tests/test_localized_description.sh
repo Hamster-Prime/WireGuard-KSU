@@ -49,7 +49,8 @@ cat > "$test_bin/ip" <<'EOF'
 #!/bin/sh
 case "$1" in
   link)
-    [ "$3" = wg0 ]
+    [ "$3" = wg0 ] || exit 1
+    printf '10: wg0: <POINTOPOINT,UP> mtu 1420 state UNKNOWN\n'
     ;;
   -4)
     printf '    inet 10.8.0.2/24 scope global wg0\n'
@@ -119,7 +120,8 @@ cat > "$test_bin/ip" <<'EOF'
 #!/bin/sh
 case "$1" in
   link)
-    [ "$3" = wg0 ]
+    [ "$3" = wg0 ] || exit 1
+    printf '10: wg0: <POINTOPOINT,UP> mtu 1420 state UNKNOWN\n'
     ;;
   -4)
     printf '    inet 10.10.10.4/32 scope global wg0\n'

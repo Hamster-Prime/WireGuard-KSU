@@ -1103,17 +1103,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
           <span class="switch-thumb"></span>
         </label>
       </div>
-      <div class="cell stack">
-        <div class="cell-left">
-          <div class="cell-label" data-i18n="captivePortalTitle">Connectivity check (! fix)</div>
-          <div class="cell-sub" data-i18n="captivePortalHint">Uses a China-reachable 204 probe so Pixel clears "!" right after reboot while keeping captive portals working.</div>
-        </div>
-        <div class="seg cols-3" id="captivePortalSeg">
-          <button class="seg-btn active" type="button" data-captive-val="default" data-i18n="captiveDefault">Default</button>
-          <button class="seg-btn" type="button" data-captive-val="cn" data-i18n="captiveCn">CN Probe</button>
-          <button class="seg-btn" type="button" data-captive-val="ignore" data-i18n="captiveIgnore">Disable</button>
-        </div>
-      </div>
       <div class="cell">
         <div class="cell-left">
           <div class="cell-label" data-i18n="cmdMountToggleText">Mount wg / wgksu commands</div>
@@ -1569,13 +1558,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   }
 
   // --- Fast Lightweight Poll (~10ms: zero dumpsys / iptables / wgksu subshell) ---
+  // wg lists interfaces as soon as they are created, before setconf/Address.
+  const listRunningCmd = `for i in $("$WG" show interfaces 2>/dev/null); do [ ! -f "$WG_DATA/.starting.$i" ] && ip link show "$i" 2>/dev/null | grep -Eq '<([^>]*,)?UP(,[^>]*)?>' && echo "$i"; done`;
   function buildFastPollCmd(cur) {
     const safe = safeIface(cur);
     if (!safe) return '';
     return [
+      `WG_DATA='${WG_DATA}'`,
       `WG='${WG_CMD}'`,
       `CUR='${safe}'`,
-      `echo '===WGKSU_SEC:RUNNING==='`, `"$WG" show interfaces 2>/dev/null`,
+      `echo '===WGKSU_SEC:RUNNING==='`, listRunningCmd,
       `echo '===WGKSU_SEC:LINK==='`, `ip link show "$CUR" 2>/dev/null`,
       `echo '===WGKSU_SEC:WGDUMP==='`, `"$WG" show "$CUR" dump 2>/dev/null`
     ].join('\n');
@@ -1622,7 +1614,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       const sec = parseSections(res.stdout);
       const running = (sec.RUNNING || '').split(/\s+/).filter(Boolean);
       const linkText = sec.LINK || '';
-      const isUp = /\bUP\b/.test(linkText) || running.includes(cur);
+      const isUp = running.includes(cur);
       const prevUp = state.snapshot.isUp;
       if (isUp !== prevUp) {
         needFull = true;
@@ -1662,7 +1654,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       `echo '===WGKSU_SEC:IFACES==='`,
       `for f in "$WG_DATA"/*.conf; do [ -f "$f" ] || continue; n="\${f##*/}"; printf '%s\\n' "\${n%.conf}"; done`,
       `echo '===WGKSU_SEC:RUNNING==='`,
-      `"$WG" show interfaces 2>/dev/null`,
+      listRunningCmd,
       `CUR=""`,
       `if [ -n "$WANT" ] && [ -f "$WG_DATA/$WANT.conf" ]; then CUR="$WANT"; else for f in "$WG_DATA"/*.conf; do [ -f "$f" ] || continue; n="\${f##*/}"; CUR="\${n%.conf}"; break; done; fi`,
       `echo '===WGKSU_SEC:CURRENT==='`,
@@ -1731,7 +1723,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       state.currentIface = cur;
 
       const linkText = sec.LINK || '';
-      const isUp = Boolean(cur) && (/\bUP\b/.test(linkText) || running.includes(cur));
+      const isUp = running.includes(cur);
       const mtuMatch = linkText.match(/\bmtu\s+(\d+)/);
       const wgShow = parseWgShow(sec.WGSHOW || '');
       const wgDump = parseWgDump(sec.WGDUMP || '');
@@ -1810,23 +1802,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     }
   }
 
-  function renderCaptivePortalSeg(mode) {
-    const cur = ['default', 'cn', 'ignore'].includes(mode) ? mode : 'default';
-    document.querySelectorAll('#captivePortalSeg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.captiveVal === cur));
-  }
-
   async function refreshMountStatus() {
     if (state.mount.saving) return;
-    const r = await run(`printf '%s\\n%s\\n%s\\n%s\\n' "$('${WGKSU_CMD}' mount status 2>/dev/null)" "$('${WGKSU_CMD}' mount supported 2>/dev/null)" "$('${WGKSU_CMD}' notification status 2>/dev/null)" "$('${WGKSU_CMD}' captive-portal status 2>/dev/null)"`, 8000);
+    const r = await run(`printf '%s\\n%s\\n%s\\n' "$('${WGKSU_CMD}' mount status 2>/dev/null)" "$('${WGKSU_CMD}' mount supported 2>/dev/null)" "$('${WGKSU_CMD}' notification status 2>/dev/null)"`, 8000);
     if (state.mount.saving) return;
     const lines = r.stdout.trim().split('\n');
     const v = (lines[0] || '').trim();
     const s = (lines[1] || '').trim();
     const n = (lines[2] || '').trim();
-    const cp = (lines[3] || '').trim();
     const notifEl = document.getElementById('notifToggle');
     if (notifEl && ['0', '1'].includes(n)) notifEl.checked = n === '1';
-    if (cp) renderCaptivePortalSeg(cp);
     if (r.errno !== 0 || !['0', '1'].includes(v) || !['0', '1'].includes(s)) {
       state.mount = { loaded: true, saving: false, available: false, enabled: false, error: true };
     } else {
@@ -3010,24 +2995,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       if (th) { applyTheme(th.dataset.themeVal); return; }
       const lg = e.target.closest('[data-lang-val]');
       if (lg) { loadLocalization(lg.dataset.langVal); return; }
-
-      const cpBtn = e.target.closest('[data-captive-val]');
-      if (cpBtn && !cpBtn.disabled) {
-        const mode = cpBtn.dataset.captiveVal;
-        const btns = Array.from(document.querySelectorAll('#captivePortalSeg .seg-btn'));
-        btns.forEach((b) => { b.disabled = true; });
-        renderCaptivePortalSeg(mode);
-        await nextPaint();
-        const r = await run(`'${WGKSU_CMD}' captive-portal '${mode}'`, 10000);
-        btns.forEach((b) => { b.disabled = false; });
-        if (r.errno === 0) {
-          toast(mode === 'cn' ? t('captiveSavedCn') : (mode === 'ignore' ? t('captiveSavedIgnore') : t('captiveSavedDefault')));
-        } else {
-          await refreshMountStatus();
-          toast(t('saveFailed') + (r.stderr || r.errno), true);
-        }
-        return;
-      }
 
       if (e.target.classList.contains('backdrop')) closeModals();
     });

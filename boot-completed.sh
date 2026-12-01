@@ -226,17 +226,8 @@ start_iface_when_ready() {
     # shellcheck disable=SC1090
     [ -f "$wg_data/autotunnel.${iface}" ] && . "$wg_data/autotunnel.${iface}" 2>/dev/null
     if [ "${AUTOTUNNEL_ENABLED:-0}" = "1" ]; then
-      (
-        attempts=0
-        while [ "$attempts" -lt 150 ]; do
-          if underlay_default_ready 4 || underlay_default_ready 6; then
-            break
-          fi
-          attempts=$((attempts + 1))
-          sleep 1
-        done
-        "$WGKSU" auto-tunnel-apply "$iface" >> "$log_file" 2>&1
-      ) &
+      # The watcher below applies the rules as soon as the network is known
+      # and retries when DNS/routes settle. Do not launch a second starter.
       started=1
       continue
     fi

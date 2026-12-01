@@ -11,6 +11,7 @@ translations/en/strings.sh
 translations/ru/strings.sh
 translations/zh/strings.sh
 tests/test_endpoint_route_locks.sh
+tests/test_start_endpoints.sh
 tests/test_boot_start.sh
 tests/test_command_mount.sh
 tests/test_localized_description.sh
@@ -39,6 +40,7 @@ for script in $scripts; do
 done
 
 sh tests/test_endpoint_route_locks.sh
+sh tests/test_start_endpoints.sh
 sh tests/test_boot_start.sh
 sh tests/test_command_mount.sh
 sh tests/test_localized_description.sh
