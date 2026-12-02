@@ -179,7 +179,7 @@ public final class StatusNotifier {
                 title = isZh ? "已断开" : (isRu ? "Отключено" : "Disconnected");
                 shortText = !TextUtils.isEmpty(net)
                         ? net
-                        : (isZh ? "点击启动或打开控制面板" : (isRu ? "Нажмите для запуска или панели" : "Tap to start or open panel"));
+                        : (isZh ? "使用下方按钮启动或打开控制面板" : (isRu ? "Используйте кнопки ниже для запуска или панели" : "Use the buttons below to start or open the panel"));
             }
             if (hasBlocked && !TextUtils.isEmpty(net)) {
                 big.append(blocked).append('\n')
@@ -199,7 +199,8 @@ public final class StatusNotifier {
                 .setContentTitle(title)
                 .setContentText(shortText)
                 .setSubText(subText)
-                .setContentIntent(panelPi)
+                // The notification body is status-only. Only its labelled panel action opens UI.
+                .setContentIntent(null)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)

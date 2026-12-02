@@ -18,8 +18,10 @@ tests/test_localized_description.sh
 tests/test_ipv6_routing.sh
 tests/test_autotunnel.sh
 tests/test_dns_redirect.sh
+tests/test_dns_resolution.sh
 tests/test_notification.sh
 tests/helpers/busybox
+tests/helpers/mock-settings
 tests/helpers/busybox-no-flock
 tests/helpers/delayed-wgksu-holder
 tests/helpers/wgksu-fail-once
@@ -47,5 +49,7 @@ sh tests/test_localized_description.sh
 sh tests/test_ipv6_routing.sh
 sh tests/test_autotunnel.sh
 sh tests/test_dns_redirect.sh
+sh tests/test_dns_resolution.sh
 sh tests/test_notification.sh
+python3 tests/test_notification_builder.py
 python3 tests/test_release_update.py

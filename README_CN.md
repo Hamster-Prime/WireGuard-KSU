@@ -121,6 +121,24 @@ KernelSU 下只有检测到已启用、未标记移除且提供 `metamount.sh` �
 
 模块内部始终调用 `/data/adb/wireguard/` 中的工具，不依赖系统命令路径。
 
+### 状态栏通知与网络切换
+
+通知会独立检查网络和接口状态。“当前网络”显示 Android 检测到的底层网络，
+“已连接”表示隧道接口已启动；实际转发是否恢复，需要结合隧道内资源的访问结果判断。
+
+切换 Wi-Fi/移动数据后，可在 Root shell 中检查：
+
+```sh
+/data/adb/wireguard/wgksu net-info          # 当前网络类型、SSID 和 SIM 信息
+/data/adb/wireguard/wg show wg0 transfer   # 每个 Peer 的累计接收、发送字节数
+```
+
+将 `wg0` 替换为实际接口名。在访问应走隧道的资源前后分别查看 `transfer`，
+结合资源是否可达、接收计数是否增长判断流量是否已恢复。要核对 Endpoint 的出口，
+例如 Peer 的当前 IPv4 Endpoint 为 `198.51.100.10:51820`，可用
+`ip -4 route show table main 198.51.100.10/32` 查看对应路由的 `dev`。
+`/data/adb/wireguard/wgksu notification sync` 仅重新读取状态并刷新通知。
+
 ### 日志
 
 WebUI 的 **Runtime Log** 显示所有接口共享的运行日志，包含开机启动、路由维护、
@@ -157,6 +175,16 @@ PersistentKeepalive = 25
 支持 `Address`、`DNS`、`MTU` 及 `wg setconf` 使用的常见 WireGuard 字段。
 不执行 wg-quick 的 `PreUp`、`PostUp`、`PreDown`、`PostDown` 钩子，也不实现
 `Table`、`SaveConfig` 选项；不要依赖这些选项完成额外的网络设置。
+
+### 全局 DNS
+
+设置 `[Interface] DNS =` 后，模块会接管所有物理互联网网络的系统解析器，完整保留配置中的服务器顺序，不再使用运营商 DNS。仅配置 IPv4 DNS 时阻止 IPv6 DNS 查询；仅配置 IPv6 时阻止 IPv4 DNS 查询；双栈配置允许两种。这里限制的是 DNS 服务器的地址族，IPv4 DNS 仍可返回 AAAA 记录。配置多个运行中的隧道时，按配置文件名排序，第一个含 DNS 的隧道拥有全局 DNS 策略，其他隧道的 DNS 不会混入。
+
+TCP/UDP 53 仅允许发往配置的 DNS，并且必须从该隧道出站。支持 NAT 的内核会将其他 DNS 请求重定向到该地址族的首个配置服务器；缺少 NAT 表时使用 `direct` 模式，系统解析器直接查询配置的服务器，其他目标被拒绝。DNS host route 显式使用隧道源地址；对应地址族必须配置 `Address`，且 DNS 必须在 Peer 的 `AllowedIPs` 内可达。配置中的 DNS 不能与物理 Endpoint 地址冲突，WireGuard Endpoint 不能使用接管的 UDP 端口（53、853、5353、5355）。
+
+隧道运行期间暂时关闭 Android 私人 DNS，并阻止 TCP/UDP 853、mDNS 5353 和 LLMNR 5355；最后一个提供 DNS 的隧道停止后恢复原 DNS、搜索域及私人 DNS 设置。任一必要规则、路由或解析器配置失败均返回失败并回滚启动。防火墙规则按表原子提交，定期检查规则内容和优先级，避免健康规则被反复重建。
+
+应用自行实现的 HTTPS DNS（DoH，通常使用 443）无法由普通 DNS 端口规则识别，需在应用中关闭“安全 DNS”。首次建立隧道前，域名 Endpoint 仍需通过物理网络完成引导解析；需要完全避免该步骤时使用 IP Endpoint。端点域名预解析和后台重解析均设有 5 秒期限，禁用 WireGuard 自带的长时间重复解析，并记录启停事务耗时；实际连接耗时仍取决于网络和设备。未填写 `DNS =` 时不启用全局 DNS 策略。
 
 ### Endpoint 路由钉扎
 

@@ -18,7 +18,7 @@ restore_legacy_captive_portal() { :; }
 sync_tunnel_mtu() { :; }
 sync_mss_clamping() { :; }
 sync_policy_rules() { :; }
-sync_dns_redirect() { echo published >> "$events"; }
+sync_dns_redirect() { [ "${1:-}" != 0 ] || echo published >> "$events"; }
 revalidate_unvalidated_networks() { :; }
 set_manual_pause() { :; }
 get_underlay_default_route() {

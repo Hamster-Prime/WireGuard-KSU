@@ -53,7 +53,7 @@
   "ipv4Label": "IPv4",
   "ipv6Label": "IPv6",
   "tunnelDnsLabel": "DNS туннеля",
-  "dnsRedirectActive": "Перенаправлен",
+  "dnsRedirectActive": "Применён",
   "dnsRedirectPartial": "Ошибка правил",
   "dnsV6Blocked": "IPv6 защита",
   "diagDnsRedirect": "Глобальный DNS-редирект",

@@ -24,7 +24,7 @@ fi
 
 # stop all interfaces cleanly (including endpoint routes and IPv4/IPv6 policy rules)
 if [ -f /data/adb/wireguard/wgksu ]; then
-  sh /data/adb/wireguard/wgksu stop >/dev/null 2>&1
+  WGKSU_NO_DAEMON=1 WGKSU_NO_NOTIF=1 sh /data/adb/wireguard/wgksu stop >/dev/null 2>&1
 fi
 
 # fallback cleanup if wgksu was unavailable
@@ -36,6 +36,19 @@ for conf in /data/adb/wireguard/*.conf; do
 done
 ip -4 rule del from all lookup main pref 1 2>/dev/null
 ip -6 rule del from all lookup main pref 1 2>/dev/null
+
+# Also release a saved DNS policy if configs were deleted before uninstall.
+if [ -f /data/adb/wireguard/wgksu ]; then
+  sh /data/adb/wireguard/wgksu recover-dns >/dev/null 2>&1
+fi
+# Private DNS is a persistent Android preference (even if the daemon is gone).
+pd_backup=/data/adb/wireguard/private_dns.backup
+if [ -f "$pd_backup" ] && [ "$(settings get global private_dns_mode 2>/dev/null)" = off ]; then
+  case "$(cat "$pd_backup")" in
+    null) settings delete global private_dns_mode >/dev/null && rm -f "$pd_backup" ;;
+    hostname|opportunistic) settings put global private_dns_mode "$(cat "$pd_backup")" >/dev/null && rm -f "$pd_backup" ;;
+  esac
+fi
 
 # clean up any leftover global DNS redirect rules
 for ipt in iptables ip6tables; do
@@ -53,9 +66,10 @@ for ipt in iptables ip6tables; do
   "$ipt" -w -t mangle -F WGKSU_MSS 2>/dev/null || true
   "$ipt" -w -t mangle -X WGKSU_MSS 2>/dev/null || true
 done
-rm -f /data/adb/wireguard/dns.active /data/adb/wireguard/dns.* /data/adb/wireguard/mtu.* /data/adb/wireguard/manual_pause.*
+rm -f /data/adb/wireguard/.dns-pending /data/adb/wireguard/dns.active /data/adb/wireguard/dns.* /data/adb/wireguard/mtu.* /data/adb/wireguard/manual_pause.*
 
 # remove fallback binaries (keep configs)
 rm -f /data/adb/wireguard/wg
 rm -f /data/adb/wireguard/wgksu
 rm -f /data/adb/wireguard/wgksu-status.apk /data/adb/wireguard/.notif-hook.sh /data/adb/wireguard/.companion_ver
+rm -f /data/adb/wireguard/.notification_state /data/adb/wireguard/.notification_state.tmp.* /data/adb/wireguard/.notif-events.*

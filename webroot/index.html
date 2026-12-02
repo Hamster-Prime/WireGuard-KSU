@@ -1775,7 +1775,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         dnsStatus: {
           dns4: dnsSt.DNS4 || '',
           dns6: dnsSt.DNS6 || '',
-          v4Nat: dnsSt.V4_NAT === '1',
+          servers: (dnsSt.DNS_SERVERS || '').split(',').filter(Boolean),
+          v4Mode: dnsSt.V4_MODE || 'off',
           v6Mode: dnsSt.V6_MODE || 'off',
           dotGuard: dnsSt.DOT_GUARD === '1'
         },
@@ -1904,11 +1905,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
   function dnsSummary(snap) {
     const ds = snap.dnsStatus || {};
-    const targets = [ds.dns4, ds.dns6].filter(Boolean);
+    const targets = ds.servers?.length ? ds.servers : [ds.dns4, ds.dns6].filter(Boolean);
     if (!targets.length) return { targets: [], text: t('notConfigured'), cls: 'neutral', tag: t('proxyOff'), copy: '' };
-    const okV4 = !ds.dns4 || ds.v4Nat;
-    const okV6 = !ds.dns6 || ds.v6Mode === 'nat' || (Boolean(ds.dns4) && ds.v6Mode === 'block');
-    const ok = okV4 && okV6 && (ds.v4Nat || ds.v6Mode === 'nat');
+    const healthy = (target, mode) => target ? (mode === 'nat' || mode === 'direct') : mode === 'block';
+    const ok = healthy(ds.dns4, ds.v4Mode) && healthy(ds.dns6, ds.v6Mode) && ds.dotGuard;
     return {
       targets,
       text: targets.join(', '),
@@ -2835,7 +2835,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       `Network: ${formatCurrentNetText(s.net)}`,
       `IPv4: ${s.addr4.join(', ') || '-'}`,
       `IPv6: ${s.addr6.join(', ') || '-'}`,
-      `Tunnel DNS: v4=${s.dnsStatus?.dns4 || '-'}(nat=${s.dnsStatus?.v4Nat}), v6=${s.dnsStatus?.dns6 || '-'}(mode=${s.dnsStatus?.v6Mode}), dotGuard=${s.dnsStatus?.dotGuard}`,
+      `Tunnel DNS: v4=${s.dnsStatus?.dns4 || '-'}(mode=${s.dnsStatus?.v4Mode}), v6=${s.dnsStatus?.dns6 || '-'}(mode=${s.dnsStatus?.v6Mode}), dotGuard=${s.dnsStatus?.dotGuard}`,
       `Policy pref 1: IPv4=${s.rule4Ok}, IPv6=${s.rule6Ok}`,
       `--- IPv4 routes ---\n${s.rawRoute4 || '-'}`,
       `--- IPv6 routes ---\n${s.rawRoute6 || '-'}`,

@@ -277,10 +277,6 @@ cat > "$test_bin/ksud" <<'EOF'
 printf '%s\n' "$5" > "$WGKSU_TEST_DESCRIPTION_FILE"
 EOF
 
-cat > "$test_bin/settings" <<'EOF'
-#!/bin/sh
-printf 'en-US\n'
-EOF
 
 cat > "$test_bin/ndc" <<'EOF'
 #!/bin/sh
@@ -292,6 +288,24 @@ cat > "$test_bin/setprop" <<'EOF'
 printf '%s=%s\n' "$1" "$2" >> "$WGKSU_TEST_STATE/props"
 EOF
 
+for bin in iptables ip6tables iptables-restore ip6tables-restore; do
+  cp "$repo_dir/tests/helpers/mock-xtables.py" "$test_bin/$bin"
+done
+
+cp "$repo_dir/tests/helpers/mock-resolver.py" "$test_bin/service"
+cp "$repo_dir/tests/helpers/render-resolver.py" "$test_bin/render-resolver"
+cp "$repo_dir/tests/helpers/mock-settings" "$test_bin/settings"
+
+cat > "$test_bin/dumpsys" <<'SH'
+#!/bin/sh
+case "$1" in
+  connectivity)
+    echo 'Active default network: 100'
+    echo 'NetworkAgentInfo{network{100} lp{InterfaceName: wlan0} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}'
+    ;;
+  dnsresolver) exec "$(dirname "$0")/render-resolver" ;;
+esac
+SH
 chmod 755 "$test_bin/"*
 
 sed -e "s|^wg_data=.*|wg_data=\"$test_data\"|" \
@@ -326,8 +340,7 @@ grep -q '^0.0.0.0/0 dev wg0' "$test_state/routes4.main" || fail "missing IPv4 de
 grep -q '^::/0 dev wg0 metric 50' "$test_state/routes6.main" || fail "missing IPv6 default route with metric 50 on wg0"
 [ "$(wc -l < "$test_state/rules4")" -eq 1 ] || fail "expected exactly 1 IPv4 pref 1 rule"
 [ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "expected exactly 1 IPv6 pref 1 rule"
-grep -q 'net.dns1=1.1.1.1' "$test_state/props" || fail "missing IPv4 DNS setprop"
-grep -q 'net.dns2=2606:4700:4700::1111' "$test_state/props" || fail "missing IPv6 DNS setprop"
+grep -Fxq 'DNS_SERVERS=1.1.1.1,2606:4700:4700::1111' "$test_data/dns.active" || fail "missing dual-stack tunnel DNS"
 
 echo "2. Multi-interface startup stays idempotent and stopping second interface keeps wg0 rules"
 cat > "$test_data/wg1.conf" <<'EOF'

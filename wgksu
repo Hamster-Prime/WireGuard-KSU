@@ -320,6 +320,10 @@ endpoint_routes_lock_holder() {
 }
 
 release_endpoint_routes_lock() {
+  if [ -n "${worker_flock:-}" ]; then
+    exec 9>&-
+    return 0
+  fi
   trap - 0 1 2 15
 
   [ "$endpoint_routes_lock_active" = "1" ] || return 0
@@ -344,6 +348,24 @@ arm_endpoint_routes_lock_cleanup() {
 acquire_endpoint_routes_lock() {
   iface="$1"
   lock_file=$(endpoint_routes_lock_file "$iface")
+  # Already in the dedicated BusyBox transaction shell, so FD flock works
+  # directly here. Honor older holders too, without their ready/sleep loop.
+  if [ -n "${worker_flock:-}" ]; then
+    exec 9>>"$lock_file" || return 1
+    chmod 600 "$lock_file" || { exec 9>&-; return 1; }
+    lock_try=0
+    while :; do
+      if [ "$worker_flock" = busybox ]; then "$busybox" flock -n 9 && return 0
+      else flock -n 9 && return 0; fi
+      lock_try=$((lock_try + 1))
+      if [ "$lock_try" -ge 10 ]; then
+        wg_log "$iface" "timed out waiting for endpoint route lock"
+        exec 9>&-
+        return 1
+      fi
+      sleep 1 9>&-
+    done
+  fi
   hold_file="${lock_file}.hold.$$"
   ready_file="${lock_file}.ready.$$"
   tries=0
@@ -855,33 +877,16 @@ refresh_endpoint_routes() {
   : > "$new_routes"
 
   if [ "${3:-}" = startup ]; then
-    # setconf has succeeded but the link is still down. Pin what the kernel
-    # actually received, never a second (possibly different) DNS answer.
+    # Pin the address that setconf actually installed, without another lookup.
     if ! add_runtime_endpoint_routes "$iface" "$new_routes" 0 "$4" "" "$conf"; then
       rm -f "$new_routes"
       release_endpoint_routes_lock
       return 1
     fi
-  else
-    if iface_running "$iface"; then
-      add_runtime_endpoint_routes "$iface" "$new_routes" 1 || true
-    fi
-    grep -i '^[[:space:]]*Endpoint[[:space:]]*=' "$conf" | while IFS= read -r line; do
-      endpoint=$(printf '%s\n' "$line" | tr -d '\r' | sed 's/#.*$//; s/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//')
-      host=$(endpoint_host "$endpoint")
-      if is_ipv4 "$host"; then
-        add_endpoint_route 4 "$iface" "$host" "$new_routes"
-      elif is_ipv6 "$host"; then
-        add_endpoint_route 6 "$iface" "$host" "$new_routes"
-      else
-        endpoint_addr=$(resolve_host "$host")
-        if is_ipv4 "$endpoint_addr"; then
-          add_endpoint_route 4 "$iface" "$endpoint_addr" "$new_routes"
-        elif is_ipv6 "$endpoint_addr"; then
-          add_endpoint_route 6 "$iface" "$endpoint_addr" "$new_routes"
-        fi
-      fi
-    done
+  elif ! add_runtime_endpoint_routes "$iface" "$new_routes" 1; then
+    rm -f "$new_routes"
+    release_endpoint_routes_lock
+    return 1
   fi
 
   delete_stale_endpoint_routes "$old_routes" "$new_routes"
@@ -945,11 +950,10 @@ repair_endpoint_routes_locked() {
   sync_policy_rules
   if [ "$any_route_changed" = "1" ]; then
     sync_mss_clamping
-    sync_dns_redirect 1
+    ensure_dns_redirect_intact || return 1
     revalidate_unvalidated_networks 1 || true
-    sync_status_notification
   else
-    ensure_dns_redirect_intact
+    ensure_dns_redirect_intact || return 1
     any_running && { revalidate_unvalidated_networks 1 || true; }
   fi
 }
@@ -1271,7 +1275,7 @@ revalidate_unvalidated_networks() {
   [ -n "$unval_netids" ] || return 1
 
   # Wipe any GFW-poisoned or pre-tunnel DNS entries before NetworkMonitor re-probes
-  flush_android_dns_cache "$unval_netids"
+  [ "${2:-0}" = 1 ] || flush_android_dns_cache "$unval_netids"
 
   if command -v cmd >/dev/null 2>&1; then
     reval_list=""
@@ -1325,12 +1329,12 @@ restore_legacy_captive_portal() {
 
 ipt4() {
   command -v iptables >/dev/null 2>&1 || return 1
-  iptables -w "$@" 2>/dev/null
+  iptables -w 3 "$@" 2>/dev/null
 }
 
 ipt6() {
   command -v ip6tables >/dev/null 2>&1 || return 1
-  ip6tables -w "$@" 2>/dev/null
+  ip6tables -w 3 "$@" 2>/dev/null
 }
 
 iface_first_ip4() {
@@ -1363,448 +1367,587 @@ is_pinned_endpoint_ip() {
     case "$ep_file" in
       *.lock*|*.tmp|*.changed.*|*.missing.*) continue ;;
     esac
-    grep -qx "${chk_family} ${chk_ip}" "$ep_file" 2>/dev/null && return 0
+    while read -r ep_family ep_address; do
+      if [ "$ep_family" = "$chk_family" ] && dns_lists_equal "$ep_address" "$chk_ip"; then return 0; fi
+    done < "$ep_file"
   done
   return 1
 }
 
-add_dns_host_routes() {
-  dns_iface="$1"
-  dns_list="$2"
-  [ -n "$dns_list" ] || return 0
-  printf '%s\n' "$dns_list" | tr ',' '\n' | while IFS= read -r d; do
-    [ -n "$d" ] || continue
-    if is_ipv6 "$d"; then
-      is_pinned_endpoint_ip 6 "$d" && continue
-      if ! ip -6 route replace "$d/128" dev "$dns_iface" metric 50 2>/dev/null; then
-        ip -6 route replace "$d/128" dev "$dns_iface" 2>>"$log_file" || true
+add_dns_host_routes() (
+  allowed=$("$WG" show "$active_dns_iface" allowed-ips 2>>"$log_file") || return 1
+  if ! dns_address_check routes "$active_dns_all" "$allowed"; then
+    wg_log "$active_dns_iface" "DNS servers ($active_dns_all) must be covered by this tunnel's peer AllowedIPs"
+    return 1
+  fi
+  for f in 4 6; do
+    case "$f" in
+      4) [ -n "$active_dns4" ] || continue; src=$(iface_first_ip4 "$active_dns_iface") ;;
+      6) [ -n "$active_dns6" ] || continue; src=$(iface_first_ip6 "$active_dns_iface") ;;
+    esac
+    [ -n "$src" ] || { wg_log dns "missing IPv$f Address on $active_dns_iface"; return 1; }
+    for server in $active_dns_words; do
+      case "$server" in *:*) [ "$f" = 6 ] || continue ;; *) [ "$f" = 4 ] || continue ;; esac
+      if is_pinned_endpoint_ip "$f" "$server"; then
+        wg_log dns "DNS $server conflicts with a pinned physical endpoint"
+        return 1
       fi
-    elif is_ipv4 "$d"; then
-      is_pinned_endpoint_ip 4 "$d" && continue
-      ip -4 route replace "$d/32" dev "$dns_iface" 2>>"$log_file" || true
-    fi
+      # src is essential in direct mode: no SNAT is available to repair a
+      # socket using the physical interface's address.
+      if [ "$f" = 6 ]; then
+        ip -6 route replace "$server/128" dev "$active_dns_iface" metric 50 src "$src" 2>>"$log_file" || return 1
+      else
+        ip -4 route replace "$server/32" dev "$active_dns_iface" src "$src" 2>>"$log_file" || return 1
+      fi
+    done
   done
+)
+
+# Atomic, module-owned chains. --noflush keeps netd's chains intact. Updating
+# a shared OUTPUT policy by deleting/flushing its jump first leaks DNS during
+# handoffs. Keep the old filter until the new allowlist commits in one table.
+dns_ipt() {
+  case "$1" in 4) shift; ipt4 "$@" ;; 6) shift; ipt6 "$@" ;; esac
 }
 
-cleanup_dns_iptables_family() {
-  fam="$1"
-  if [ "$fam" = "6" ]; then
-    del_n=0; while [ "$del_n" -lt 16 ] && ipt6 -t nat -D OUTPUT -j WGKSU_DNS; do del_n=$((del_n + 1)); done
-    del_n=0; while [ "$del_n" -lt 16 ] && ipt6 -t nat -D POSTROUTING -j WGKSU_DNS_POST; do del_n=$((del_n + 1)); done
-    ipt6 -t nat -F WGKSU_DNS || true
-    ipt6 -t nat -X WGKSU_DNS || true
-    ipt6 -t nat -F WGKSU_DNS_POST || true
-    ipt6 -t nat -X WGKSU_DNS_POST || true
-    del_n=0; while [ "$del_n" -lt 16 ] && ipt6 -t filter -D OUTPUT -j WGKSU_DNS_BLOCK; do del_n=$((del_n + 1)); done
-    ipt6 -t filter -F WGKSU_DNS_BLOCK || true
-    ipt6 -t filter -X WGKSU_DNS_BLOCK || true
-  else
-    del_n=0; while [ "$del_n" -lt 16 ] && ipt4 -t nat -D OUTPUT -j WGKSU_DNS; do del_n=$((del_n + 1)); done
-    del_n=0; while [ "$del_n" -lt 16 ] && ipt4 -t nat -D POSTROUTING -j WGKSU_DNS_POST; do del_n=$((del_n + 1)); done
-    ipt4 -t nat -F WGKSU_DNS || true
-    ipt4 -t nat -X WGKSU_DNS || true
-    ipt4 -t nat -F WGKSU_DNS_POST || true
-    ipt4 -t nat -X WGKSU_DNS_POST || true
-    del_n=0; while [ "$del_n" -lt 16 ] && ipt4 -t filter -D OUTPUT -j WGKSU_DNS_BLOCK; do del_n=$((del_n + 1)); done
-    ipt4 -t filter -F WGKSU_DNS_BLOCK || true
-    ipt4 -t filter -X WGKSU_DNS_BLOCK || true
+dns_restore_table() (
+  f=$1 table=$2 action=$3
+  case "$f" in 4) xt=iptables ;; 6) xt=ip6tables ;; esac
+  restore="$xt-restore"
+  if ! before=$("$xt" -w 3 -t "$table" -S 2>&1); then
+    # Some Android kernels have no IPv6 nat table at all. This isn't a
+    # filter failure: direct DNS still works through a WireGuard host route.
+    case "$table:$before" in
+      nat:*"Table does not exist"*|nat:*"table "*" does not exist"*|nat:*"Protocol not supported"*)
+        [ "$action" = remove ] && return 0
+        wg_log dns "IPv$f NAT unavailable: using guarded direct DNS"
+        return 2 ;;
+    esac
+    wg_log dns "$xt $table probe failed: $before"
+    return 1
   fi
+  case "$table" in
+    filter) chains=WGKSU_DNS_BLOCK ;;
+    nat) chains='WGKSU_DNS WGKSU_DNS_POST' ;;
+  esac
+  owned=$(printf '%s\n' "$before" | awk -v chains="$chains" '
+    BEGIN { n=split(chains,c," "); for(i=1;i<=n;i++) own[c[i]]=1 }
+    $1=="-N" && ($2 in own) { print }
+    $1=="-A" && ($2=="OUTPUT" || $2=="POSTROUTING") && $3=="-j" && ($4 in own) && NF==4 { $1="-D"; print }
+  ')
+  [ "$action" != remove ] || [ -n "$owned" ] || return 0
+  {
+    printf '*%s\n' "$table"
+    for chain in $chains; do
+      if [ "$action" != remove ] || printf '%s\n' "$owned" | grep -Fxq -- "-N $chain"; then
+        printf ':%s - [0:0]\n' "$chain"
+        printf -- '-F %s\n' "$chain"
+      fi
+    done
+    printf '%s\n' "$owned" | sed -n '/^-D /p'
+    if [ "$action" = remove ]; then
+      printf '%s\n' "$owned" | sed -n 's/^-N /-X /p'
+    else
+      for server in $active_dns_words; do
+        case "$server" in *:*) [ "$f" = 6 ] || continue ;; *) [ "$f" = 4 ] || continue ;; esac
+        if [ "$table" = nat ]; then
+          # Don't translate configured secondary DNS servers into the first.
+          printf -- '-A WGKSU_DNS -d %s -j RETURN\n' "$server"
+        else
+          for proto in udp tcp; do
+            printf -- '-A WGKSU_DNS_BLOCK -o %s -d %s -p %s --dport 53 -j RETURN\n' "$active_dns_iface" "$server" "$proto"
+          done
+        fi
+      done
+      if [ "$table" = filter ]; then
+        for proto in udp tcp; do
+          for port in 53 853 5353 5355; do
+            printf -- '-A WGKSU_DNS_BLOCK -p %s --dport %s -j REJECT\n' "$proto" "$port"
+          done
+        done
+        printf -- '-I OUTPUT 1 -j WGKSU_DNS_BLOCK\n'
+      else
+        for proto in udp tcp; do
+          # Keep port 53. A bare IPv6 address works on older Android xtables
+          # parsers too; brackets are only necessary when changing the port.
+          printf -- '-A WGKSU_DNS -p %s --dport 53 -j DNAT --to-destination %s\n' "$proto" "$4"
+          printf -- '-A WGKSU_DNS_POST -o %s -p %s --dport 53 -j SNAT --to-source %s\n' "$active_dns_iface" "$proto" "$5"
+        done
+        printf -- '-I OUTPUT 1 -j WGKSU_DNS\n-I POSTROUTING 1 -j WGKSU_DNS_POST\n'
+      fi
+    fi
+    printf 'COMMIT\n'
+  } | "$restore" -w 3 --noflush 2>>"$log_file" || return 1
+)
+
+install_dns_filters() {
+  # Without a mark identifying encrypted outer packets, exempting a whole
+  # endpoint address here would let ordinary apps send DNS outside the VPN.
+  for cfg in "$wg_data"/*.conf; do
+    [ -f "$cfg" ] || continue
+    ci=${cfg##*/}; ci=${ci%.conf}
+    [ "${dns_stage_iface:-}" = "$ci" ] || iface_running "$ci" || continue
+    if "$WG" show "$ci" endpoints 2>/dev/null | grep -Eq ':(53|853|5353|5355)$'; then
+      wg_log "$ci" "WireGuard Endpoint uses a port reserved by strict DNS; change its UDP port"
+      return 1
+    fi
+  done
+  : > "$wg_data/.dns-pending" || return 1
+  dns_restore_table 4 filter apply && dns_restore_table 6 filter apply
+}
+
+configure_dns_family() {
+  # Called under the permanent filters. A supported table must commit every
+  # rule; do not confuse an individual DNAT/SNAT/hook error with absent NAT.
+  if [ -z "$2" ]; then
+    dns_restore_table "$1" nat remove || return 1
+    echo block
+    return
+  fi
+  case "$1" in 4) src=$(iface_first_ip4 "$active_dns_iface") ;; 6) src=$(iface_first_ip6 "$active_dns_iface") ;; esac
+  [ -n "$src" ] || { wg_log dns "no IPv$1 tunnel address for DNS $2"; return 1; }
+  if dns_restore_table "$1" nat apply "$2" "$src"; then echo nat
+  elif [ "$?" = 2 ]; then echo direct
+  else return 1; fi
 }
 
 cleanup_dns_redirect() {
-  cleanup_dns_iptables_family 4
-  cleanup_dns_iptables_family 6
-  rm -f "$wg_data/dns.active"
-  restore_underlay_dns
+  if [ ! -f "$wg_data/dns.active" ] && [ ! -f "$wg_data/.dns-pending" ] &&
+      [ ! -f "$private_dns_backup" ] && [ ! -f "$underlay_dns_state_file" ]; then return 0; fi
+  cleanup_rc=0
+  restore_underlay_dns || cleanup_rc=1
+  restore_private_dns || cleanup_rc=1
+  for cf in 4 6; do
+    dns_restore_table "$cf" nat remove || cleanup_rc=1
+    dns_restore_table "$cf" filter remove || cleanup_rc=1
+  done
+  flush_android_dns_cache
+  [ "$cleanup_rc" = 0 ] || { wg_log dns "DNS cleanup incomplete; retry stop"; return 1; }
+  rm -f "$wg_data/dns.active" "$wg_data/dns.rules" "$wg_data/.dns-pending"
 }
 
-# --- Underlay DNS fill-in ---
-# Some carriers (seen on Pixel + Android 17) answer the data call with no DNS servers
-# (radio log: "DN-xxx: ConnectedState: Empty dns response"). netd's resolver then has no
-# nameserver for that netId and fails every lookup locally with ESRCH, before any packet
-# exists for the iptables DNS redirect to rewrite: apps see empty answers and
-# NetworkMonitor marks the network "!". VpnService clients hide this because the VPN
-# network carries its own DNS. While a tunnel with DNS = is up, give the *default*
-# network the tunnel DNS when (and only when) it has no DNS servers at all.
-
+# Resolver state is saved before replacing each physical Internet network's
+# servers. Do not touch IMS or unrelated VPN networks. The dump parser keeps
+# the interface, server list and search domains for restoration.
 underlay_dns_state_file="$wg_data/underlay_dns.injected"
+private_dns_backup="$wg_data/private_dns.backup"
 
-# stdin: `dumpsys dnsresolver`; stdout: "<netId> <empty|set> <iface[,iface]|->"
-dnsresolver_netid_blocks() {
+dnsresolver_networks() {
   awk '
-    function flush() {
-      if (id != "") print id, st, (ifs == "" ? "-" : ifs)
-      id = ""
-    }
-    /^NetId:[[:space:]]*[0-9]+/ { flush(); id = $2; st = "set"; ifs = ""; next }
-    /^[^[:space:]]/ { flush(); next }
-    id != "" && /No DNS servers defined/ { st = "empty" }
-    id != "" && /Interface names:/ {
-      s = $0
-      sub(/^.*\[/, "", s)
-      sub(/\].*$/, "", s)
-      gsub(/[,[:space:]]+/, ",", s)
-      sub(/^,/, "", s)
-      sub(/,$/, "", s)
-      ifs = s
-    }
+    function flush() { if (id != "" && known) print id, (ifs=="" ? "-" : ifs), (servers=="" ? "-" : servers), (domains=="" ? "-" : domains), params }
+    /^NetId:[[:space:]]*[0-9]+/ { flush(); id=$2; ifs=""; servers=""; domains=""; params="-"; in_servers=0; known=0; next }
+    /^[^[:space:]]/ { flush(); id=""; next }
+    id == "" { next }
+    /No DNS servers defined/ { known=1; next }
+    /DNS servers:/ { in_servers=1; next }
+    in_servers && ($2 ~ /^[<(]/) { servers=servers (servers=="" ? "" : ",") $1; known=1; next }
+    { in_servers=0 }
+    /Interface names:/ { s=$0; sub(/^.*\[/,"",s); sub(/\].*$/,"",s); gsub(/[,[:space:]]+/,",",s); ifs=s }
+    /search domains:/ { s=$0; sub(/^.*search domains:[[:space:]]*/,"",s); gsub(/,[[:space:]]*/,",",s); domains=s }
+    /DNS parameters:/ { s=$0; gsub(/[^0-9]+/," ",s); sub(/^ /,"",s); sub(/ $/,"",s); if(split(s,a," ")==6) {gsub(/ /,",",s); params=s} }
     END { flush() }
   '
 }
 
-# IDnsResolver.setResolverConfiguration (binder transaction 3). Writes a minimal
-# ResolverParamsParcel: non-null marker, stable-parcelable size header, netId,
-# sampleValiditySeconds, successThreshold, minSamples, maxSamples, baseTimeoutMsec,
-# retryCount, servers[], domains[]. Later fields keep their AIDL defaults.
-dnsresolver_set_servers() {
-  ds_netid="$1"
-  shift
-  ds_count=0
-  ds_size=40
-  ds_args=""
-  for ds_s in "$@"; do
-    ds_bytes=$(( ((${#ds_s} + 1) * 2 + 3) / 4 * 4 ))
-    ds_size=$((ds_size + 4 + ds_bytes))
-    ds_count=$((ds_count + 1))
-    ds_args="$ds_args s16 $ds_s"
-  done
-  # shellcheck disable=SC2086
-  ds_out=$(service call dnsresolver 3 i32 1 i32 "$ds_size" i32 "$ds_netid" \
-    i32 1800 i32 25 i32 8 i32 64 i32 5000 i32 2 i32 "$ds_count" $ds_args i32 0 2>&1)
-  printf '%s\n' "$ds_out" | grep -Eq 'Parcel\([[:space:]]*(0x[0-9a-fA-F]+:[[:space:]]*)?00000000([[:space:]]|$)'
+ensure_private_dns_off() {
+  private_dns_changed=0
+  command -v settings >/dev/null 2>&1 || return 1
+  pd_mode=$(settings get global private_dns_mode 2>/dev/null) || return 1
+  if [ "$pd_mode" != off ]; then
+    private_dns_changed=1
+    # Save the user's most recent choice, including "null" (unset).
+    case "$pd_mode" in off|opportunistic|hostname|null) ;; *) return 1 ;; esac
+    printf '%s\n' "$pd_mode" > "$private_dns_backup.tmp" && mv -f "$private_dns_backup.tmp" "$private_dns_backup" || return 1
+    settings put global private_dns_mode off >/dev/null 2>&1 &&
+      [ "$(settings get global private_dns_mode 2>/dev/null)" = off ] || return 1
+  fi
 }
 
-underlay_dns_servers() {
-  find_active_dns_targets
-  uds=""
-  [ -n "$active_dns4" ] && uds="$active_dns4"
-  # IPv6 tunnel DNS is only reachable when the ip6tables DNAT path is active
-  if [ -n "$active_dns6" ] && grep -qx 'V6_MODE=nat' "$wg_data/dns.active" 2>/dev/null; then
-    uds="${uds:+$uds }$active_dns6"
+restore_private_dns() {
+  [ -f "$private_dns_backup" ] || return 0
+  command -v settings >/dev/null 2>&1 || return 1
+  pd_current=$(settings get global private_dns_mode 2>/dev/null) || return 1
+  if [ "$pd_current" != off ]; then rm -f "$private_dns_backup"; return; fi
+  pd_saved=$(cat "$private_dns_backup") || return 1
+  case "$pd_saved" in
+    ""|null) settings delete global private_dns_mode >/dev/null 2>&1 || return 1 ;;
+    *) settings put global private_dns_mode "$pd_saved" >/dev/null 2>&1 || return 1 ;;
+  esac
+  rm -f "$private_dns_backup"
+}
+
+# IDnsResolver.setResolverConfiguration (stable Binder transaction 3).
+# Shell "service call" requires a byte count including UTF-16 padding.
+dnsresolver_set_servers() (
+  set -f
+  ds_netid="$1"; ds_servers="$2"; ds_domains="$3"
+  ds_params="$4"; ds_type="$5"; ds_metered="$6"; ds_iface="$7"
+  if [ "$sdk" = 28 ]; then
+    ds_words=$(printf '%s' "$ds_servers" | tr ',' ' ')
+    ds_search=$(printf '%s' "$ds_domains" | tr ',' ' ')
+    [ "$ds_words" != - ] || ds_words=""
+    [ "$ds_search" != - ] || ds_search=""
+    # shellcheck disable=SC2086
+    ds_out=$(ndc resolver setnetdns "$ds_netid" "$ds_search" $ds_words 2>&1) || return 1
+    printf '%s\n' "$ds_out" | grep -Eq '^200[[:space:]]'
+    return
   fi
-  printf '%s\n' "$uds"
+  [ "$ds_params" != - ] && [ -n "$ds_params" ] || ds_params=1800,25,8,64,5000,2
+  ds_param_args=$(printf '%s' "$ds_params" | sed 's/^/i32 /; s/,/ i32 /g')
+  ds_size=40
+  ds_args=""
+  for ds_list in "$ds_servers" "$ds_domains"; do
+    ds_count=0; ds_strings=""
+    ds_words=$(printf '%s' "$ds_list" | tr ',' ' ')
+    for ds_s in $ds_words; do
+      [ "$ds_s" != - ] || continue
+      ds_bytes=$(( ((${#ds_s} + 1) * 2 + 3) / 4 * 4 ))
+      ds_size=$((ds_size + 4 + ds_bytes))
+      ds_count=$((ds_count + 1))
+      ds_strings="$ds_strings s16 $ds_s"
+    done
+    ds_args="$ds_args i32 $ds_count$ds_strings"
+  done
+  # tlsName="", tlsServers=[], tlsFingerprints=[], caCertificate="",
+  # tls timeout=0, resolverOptions=null, transportTypes=[type], metered,
+  # dohParams=null, interfaceNames=[iface]. Older AIDL readers skip the tail.
+  ds_size=$((ds_size + 52))
+  if [ -n "$ds_iface" ]; then
+    ds_bytes=$(( ((${#ds_iface} + 1) * 2 + 3) / 4 * 4 ))
+    ds_size=$((ds_size + 4 + ds_bytes))
+    ds_ifs="i32 1 s16 $ds_iface"
+  else ds_ifs="i32 0"; fi
+  # shellcheck disable=SC2086
+  ds_out=$(service call dnsresolver 3 i32 1 i32 "$ds_size" i32 "$ds_netid" $ds_param_args $ds_args \
+    s16 "" i32 0 i32 0 s16 "" i32 0 i32 0 i32 1 i32 "$ds_type" i32 "$ds_metered" i32 0 $ds_ifs 2>&1) || return 1
+  printf '%s\n' "$ds_out" | grep -Eq 'Parcel\([[:space:]]*(0x[0-9a-fA-F]+:[[:space:]]*)?00000000([[:space:]]|$)'
+)
+
+# One row per live *physical Internet* network, including Android 9's older
+# "NetworkAgentInfo [WIFI () - 100]" format. Never reconfigure a VPN or IMS
+# just because its netId appears in an ip rule or resolver dump.
+physical_dns_networks() {
+  dumpsys connectivity --short 2>/dev/null | awk '
+    /^[[:space:]]*NetworkAgentInfo/ && /INTERNET/ && /NOT_VPN/ {
+      if (/ destroyed | lingering| nascent|Transports:[[:space:]]*VPN/) next
+      s=$0
+      if (match(s,/network\{[0-9]+\}|netId:[[:space:]]*[0-9]+| - [0-9]+\]/)) {
+        id=substr(s,RSTART,RLENGTH); gsub(/[^0-9]/,"",id)
+      } else next
+      if (seen[id]++ || !match(s,/InterfaceName:[[:space:]]*[A-Za-z0-9_.-]+/)) next
+      iface=substr(s,RSTART,RLENGTH); sub(/^InterfaceName:[[:space:]]*/,"",iface)
+      servers="?"; domains="-"
+      if (match(s,/(^|[ {])DnsAddresses:[[:space:]]*\[[^]]*\]/)) {
+        servers=substr(s,RSTART,RLENGTH); sub(/^.*\[/,"",servers); sub(/\]$/,"",servers); gsub(/[[:space:]\/]/,"",servers)
+        if (servers=="") servers="-"
+      }
+      if (index(s,"Domains:") && index(s," MTU:")) {
+        domains=substr(s,index(s,"Domains:")+8); sub(/^[[:space:]]*/,"",domains); sub(/[[:space:]]+MTU:.*$/,"",domains)
+        gsub(/[,[:space:]]+/,",",domains); if (domains=="" || domains=="null") domains="-"
+      }
+      type=-1
+      if (/Transports:[[:space:]]*CELLULAR|ni\{MOBILE|type:[[:space:]]*MOBILE/) type=0
+      else if (/Transports:[[:space:]]*WIFI|ni\{WIFI|type:[[:space:]]*WIFI/) type=1
+      else if (/Transports:[[:space:]]*ETHERNET|ni\{ETHERNET/) type=3
+      print id,iface,servers,domains,type,(index($0,"NOT_METERED") ? 0 : 1)
+    }
+  '
+}
+
+# Compare numeric addresses (netd compresses IPv6 on readback) and ensure
+# every DNS server has a WireGuard peer, not just an iproute2 host route.
+dns_address_check() {
+  awk -v mode="$1" -v list="$2" -v other="$3" '
+    function bits(x,n,    out,i) {
+      out=""; for(i=0;i<n;i++) {out=(x%2) out; x=int(x/2)}; return out
+    }
+    function key(s,    a,n,i,j,k,l,r,nl,nr,gap,h,w,out) {
+      if (!index(s,":")) {
+        if(split(s,a,".")!=4) return ""
+        out="4"; for(i=1;i<=4;i++) {
+          if(a[i]!~/^[0-9]+$/ || length(a[i])>3 || a[i]~/^0[0-9]/ || a[i]+0>255) return ""
+          out=out bits(a[i]+0,8)
+        }; return out
+      }
+      n=split(tolower(s),a,"::"); if(n>2) return ""
+      nl=(a[1]=="" ? 0 : split(a[1],l,":"))
+      nr=(n<2 || a[2]=="" ? 0 : split(a[2],r,":"))
+      gap=8-nl-nr
+      if ((n==1 && gap!=0) || (n==2 && gap<1)) return ""
+      out="6"; for(i=1;i<=8;i++) {
+        w=(i<=nl ? l[i] : i<=nl+gap ? "0" : r[i-nl-gap])
+        if(w!~/^[0-9a-f]+$/ || length(w)>4) return ""
+        h=0; for(j=1;j<=length(w);j++) h=16*h+index("0123456789abcdef",substr(w,j,1))-1
+        out=out bits(h,16)
+      }; return out
+    }
+    BEGIN {
+      count=split(list,servers,",")
+      if(mode=="equal" && split(other,expected,",")!=count) exit 1
+      if(mode=="routes") {
+        n=split(other,words,/[[:space:]]+/)
+        for(i=1;i<=n;i++) {
+          if(split(words[i],cidr,"/")!=2 || cidr[2]!~/^[0-9]+$/) continue
+          addr=key(cidr[1]); width=cidr[2]+1
+          if(addr!="" && width<=length(addr)) prefixes[substr(addr,1,width)]=1
+        }
+      }
+      for(i=1;i<=count;i++) {
+        addr=key(servers[i]); if(addr=="") exit 1
+        if(mode=="equal" && addr!=key(expected[i])) exit 1
+        if(mode=="routes") {
+          covered=0; for(prefix in prefixes) if(index(addr,prefix)==1) {covered=1; break}
+          if(!covered) exit 1
+        }
+      }
+      exit !count
+    }
+  '
+}
+
+dns_lists_equal() {
+  [ "$1" = "$2" ] || dns_address_check equal "$1" "$2"
 }
 
 ensure_underlay_dns() {
-  command -v service >/dev/null 2>&1 || return 0
-  command -v dumpsys >/dev/null 2>&1 || return 0
-  ud_servers=$(underlay_dns_servers)
-  [ -n "$ud_servers" ] || return 0
-  ud_blocks=$(dumpsys dnsresolver 2>/dev/null | dnsresolver_netid_blocks)
-  printf '%s\n' "$ud_blocks" | grep -q '^[0-9]* empty ' || return 0
-
-  ud_target=""
-  ud_iface=$(get_android_default_table 4)
-  [ -n "$ud_iface" ] || ud_iface=$(get_android_default_table 6)
-  if [ -n "$ud_iface" ]; then
-    ud_target=$(printf '%s\n' "$ud_blocks" | awk -v want="$ud_iface" '
-      $2 == "empty" {
-        n = split($3, a, ",")
-        for (i = 1; i <= n; i++) if (a[i] == want) { print $1; exit }
-      }
-    ')
+  find_active_dns_targets || return 1
+  if ! apply_resolver_policy; then
+    : > "$wg_data/.dns-pending"
+    wg_log dns "unable to apply DNS on the current network; non-tunnel DNS remains blocked"
+    return 1
   fi
-  if [ -z "$ud_target" ]; then
-    ud_def=$(dumpsys connectivity 2>/dev/null | awk '/Active default network:[[:space:]]*[0-9]+/ { print $NF; exit }')
-    case "$ud_def" in
-      ""|*[!0-9]*) ud_def="" ;;
-    esac
-    if [ -n "$ud_def" ]; then
-      ud_target=$(printf '%s\n' "$ud_blocks" | awk -v want="$ud_def" '$1 == want && $2 == "empty" { print $1; exit }')
+}
+
+# Journal: v2 netId bootId iface original-servers domains installed-servers
+# previous-installed. Persist *before* writing Binder so a partial multi-netId
+# transaction can be undone after an error, interruption or owner change.
+apply_resolver_policy() (
+  [ -n "$active_dns_all" ] || return 0
+  ensure_private_dns_off || return 1
+  networks=$(physical_dns_networks)
+  [ -n "$networks" ] || { wg_log dns "no physical Internet netId to configure"; return 1; }
+  boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+  sdk=$(getprop ro.build.version.sdk 2>/dev/null)
+  dump=$(dumpsys dnsresolver 2>/dev/null | dnsresolver_networks)
+  verify_ids=""
+  while read -r id iface lp_servers lp_domains tr metered; do
+    if [ "$sdk" = 28 ]; then
+      [ "$lp_servers" != '?' ] || return 1
+      current=$lp_servers; domains=$lp_domains; params=-
+    else
+      row=$(printf '%s\n' "$dump" | awk -v id="$id" '$1==id {print $3,$4,$5; exit}')
+      [ -n "$row" ] || { wg_log dns "no readable DNS configuration for netId $id"; return 1; }
+      read -r current domains params <<EOF_ROW
+$row
+EOF_ROW
     fi
-  fi
-  [ -n "$ud_target" ] || return 0
-
-  ud_fail_marker="${underlay_dns_state_file}.fail.${ud_target}"
-  # shellcheck disable=SC2086
-  if dnsresolver_set_servers "$ud_target" $ud_servers; then
-    mkdir -p "$wg_data"
+    saved=$(awk -v id="$id" -v boot="$boot" -v iface="$iface" '
+      $1=="v2" && $2==id && $3==boot && $4==iface {print $5,$6,$7,$8}
+      $1==id { $1=""; sub(/^ /,""); gsub(/ /,","); print "- -",$0,"-" }
+    ' "$underlay_dns_state_file" 2>/dev/null)
+    read -r orig orig_domains prev earlier <<EOF_SAVE
+$saved
+EOF_SAVE
+    if [ "$sdk" = 28 ] || [ -z "$saved" ] || { ! dns_lists_equal "$current" "$prev" && ! dns_lists_equal "$current" "$earlier"; }; then
+      orig=$current; orig_domains=$domains
+    fi
+    # Use ConnectivityService's latest link properties when netd cannot show
+    # a newer DHCP config because it still has our installed servers.
+    if [ "$lp_servers" != '?' ]; then orig=$lp_servers; orig_domains=$lp_domains; fi
+    if [ "$sdk" != 28 ] && dns_lists_equal "$current" "$active_dns_all" && [ "$private_dns_changed" = 0 ] &&
+        [ -f "$wg_data/dns.active" ] && [ ! -f "$wg_data/.dns-pending" ]; then continue; fi
     {
-      grep -v "^${ud_target} " "$underlay_dns_state_file" 2>/dev/null
-      printf '%s %s\n' "$ud_target" "$ud_servers"
-    } > "${underlay_dns_state_file}.tmp"
-    mv -f "${underlay_dns_state_file}.tmp" "$underlay_dns_state_file"
-    rm -f "$ud_fail_marker"
-    flush_android_dns_cache "$ud_target"
-    wg_log net "netId $ud_target (${ud_iface:-default}) has no carrier DNS; filled in tunnel DNS $ud_servers"
-    return 0
-  fi
-  if [ ! -f "$ud_fail_marker" ]; then
-    mkdir -p "$wg_data"
-    : > "$ud_fail_marker"
-    wg_log net "netId $ud_target has no carrier DNS and filling in tunnel DNS failed"
-  fi
-  return 1
-}
-
-restore_underlay_dns() {
-  [ -f "$underlay_dns_state_file" ] || { rm -f "${underlay_dns_state_file}".fail.*; return 0; }
-  if command -v service >/dev/null 2>&1 && command -v dumpsys >/dev/null 2>&1; then
-    rd_dump=$(dumpsys dnsresolver 2>/dev/null)
-    while read -r rd_netid rd_servers; do
-      case "$rd_netid" in
-        ""|*[!0-9]*) continue ;;
-      esac
-      rd_first="${rd_servers%% *}"
-      [ -n "$rd_first" ] || continue
-      rd_block=$(printf '%s\n' "$rd_dump" | awk -v want="$rd_netid" '
-        /^NetId:[[:space:]]*[0-9]+/ { cur = ($2 == want); next }
-        /^[^[:space:]]/ { cur = 0 }
-        cur { print }
-      ')
-      # Only undo our own fill-in; leave whatever ConnectivityService has pushed since alone.
-      if printf '%s\n' "$rd_block" | grep -qwF "$rd_first"; then
-        dnsresolver_set_servers "$rd_netid" && \
-          wg_log net "removed tunnel DNS fill-in from netId $rd_netid"
+      awk -v id="$id" '!($1=="v2" && $2==id) && $1!=id' "$underlay_dns_state_file" 2>/dev/null
+      printf 'v2 %s %s %s %s %s %s %s\n' "$id" "$boot" "$iface" "$orig" "$orig_domains" "$active_dns_all" "${prev:--}"
+    } > "$underlay_dns_state_file.tmp" &&
+      mv -f "$underlay_dns_state_file.tmp" "$underlay_dns_state_file" || return 1
+    if ! dnsresolver_set_servers "$id" "$active_dns_all" "$orig_domains" "$params" "$tr" "$metered" "$iface"; then
+      wg_log dns "failed to set DNS for netId $id ($iface)"
+      return 1
+    fi
+    verify_ids="$verify_ids $id"
+  done <<EOF_NETWORKS
+$networks
+EOF_NETWORKS
+  # An OK Binder reply is not sufficient: e.g. OEM resolvers may truncate
+  # a server list to MAXNS, or ConnectivityService may race the transaction.
+  if [ "$sdk" != 28 ] && [ -n "$verify_ids" ]; then
+    dump=$(dumpsys dnsresolver 2>/dev/null | dnsresolver_networks)
+    for id in $verify_ids; do
+      actual=$(printf '%s\n' "$dump" | awk -v id="$id" '$1==id {print $3; exit}')
+      if ! dns_lists_equal "$actual" "$active_dns_all"; then
+        wg_log dns "netId $id did not retain the complete configured DNS list"
+        return 1
       fi
-    done < "$underlay_dns_state_file"
+    done
   fi
+)
+
+restore_underlay_dns() (
+  [ -f "$underlay_dns_state_file" ] || return 0
+  boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+  sdk=$(getprop ro.build.version.sdk 2>/dev/null)
+  networks=$(physical_dns_networks)
+  raw=$(dumpsys dnsresolver 2>/dev/null)
+  [ "$sdk" = 28 ] || [ -n "$raw" ] || return 1
+  dump=$(printf '%s\n' "$raw" | dnsresolver_networks)
+  while read -r tag id epoch iface orig domains want previous; do
+    case "$tag" in
+      v2) [ "$epoch" = "$boot" ] || continue ;;
+      # Pre-strict builds only filled *empty* netIds. Migrate those entries
+      # without treating the old injected servers as a carrier configuration.
+      *[!0-9]*|"") continue ;;
+      *) want=$id${epoch:+,$epoch}; id=$tag; orig=-; domains=-; iface=""; previous="" ;;
+    esac
+    row=$(printf '%s\n' "$networks" | awk -v id="$id" '$1==id {print; exit}')
+    if [ -n "$row" ]; then
+      read -r _ net_iface lp_servers lp_domains tr metered <<EOF_LINK
+$row
+EOF_LINK
+      [ -z "$iface" ] || [ "$iface" = "$net_iface" ] || continue
+      iface=$net_iface
+    else
+      lp_servers='?'; lp_domains=-; tr=-1; metered=0
+    fi
+    if [ "$sdk" = 28 ]; then
+      # LinkProperties are authoritative on Android 9; do not restore a
+      # snapshot onto a disappeared/reused netId.
+      if [ -z "$row" ] || [ "$lp_servers" = '?' ]; then continue; fi
+      params=-
+    else
+      row=$(printf '%s\n' "$dump" | awk -v id="$id" '$1==id {print $3,$5; exit}')
+      [ -n "$row" ] || continue
+      read -r current params <<EOF_CURRENT
+$row
+EOF_CURRENT
+      # If Android already replaced our values, its current config wins.
+      dns_lists_equal "$current" "$want" || { [ -n "$previous" ] && [ "$previous" != - ] && dns_lists_equal "$current" "$previous"; } || continue
+    fi
+    if [ "$lp_servers" != '?' ]; then orig=$lp_servers; domains=$lp_domains; fi
+    dnsresolver_set_servers "$id" "$orig" "$domains" "$params" "$tr" "$metered" "$iface" || return 1
+  done < "$underlay_dns_state_file"
   rm -f "$underlay_dns_state_file" "${underlay_dns_state_file}".fail.*
-}
+)
 
 find_active_dns_targets() {
   active_dns4=""
   active_dns4_iface=""
   active_dns6=""
   active_dns6_iface=""
-
-  for conf in "$wg_data"/*.conf; do
-    [ -f "$conf" ] || continue
-    chk_iface=$(basename "$conf" .conf)
-    iface_running "$chk_iface" || continue
-    dns_file="$wg_data/dns.${chk_iface}"
-    if [ -f "$dns_file" ]; then
-      cfg_dns=$(cat "$dns_file" 2>/dev/null)
-    else
-      cfg_dns=$(extract_interface_field "$conf" "dns")
-    fi
+  active_dns_all=""
+  active_dns_words=""
+  active_dns_iface=""
+  # A single global resolver policy must come from a single configuration.
+  # With multiple running tunnels, the first config with DNS owns this policy.
+  for dns_conf in "$wg_data"/*.conf; do
+    [ -f "$dns_conf" ] || continue
+    chk_iface=${dns_conf##*/}; chk_iface=${chk_iface%.conf}
+    [ "${dns_stage_iface:-}" = "$chk_iface" ] || iface_running "$chk_iface" || continue
+    cfg_dns=$(cat "$wg_data/dns.$chk_iface" 2>/dev/null)
+    [ -n "$cfg_dns" ] || cfg_dns=$(extract_interface_field "$dns_conf" dns)
     [ -n "$cfg_dns" ] || continue
-
-    dns_lines=$(printf '%s\n' "$cfg_dns" | tr ',' '\n')
+    case "$chk_iface" in
+      *[!a-zA-Z0-9_.-]*) wg_log dns "unsupported interface name for DNS: $chk_iface"; return 1 ;;
+    esac
+    active_dns_iface="$chk_iface"
     while IFS= read -r d; do
       [ -n "$d" ] || continue
-      if [ -z "$active_dns4" ] && is_ipv4 "$d"; then
-        active_dns4="$d"
+      if is_ipv4 "$d"; then
+        [ -n "$active_dns4" ] || active_dns4="$d"
         active_dns4_iface="$chk_iface"
-      elif [ -z "$active_dns6" ] && is_ipv6 "$d"; then
-        active_dns6="$d"
+      elif is_ipv6 "$d"; then
+        [ -n "$active_dns6" ] || active_dns6="$d"
         active_dns6_iface="$chk_iface"
+      else
+        continue
       fi
+      active_dns_all="${active_dns_all:+$active_dns_all,}$d"
+      active_dns_words="${active_dns_words:+$active_dns_words }$d"
     done <<EOF
-$dns_lines
+$(printf '%s\n' "$cfg_dns" | tr ',' '\n')
 EOF
+    break
   done
 }
 
+# Include the first builtin jump and every owned rule, not only existence of
+# a chain. netd may flush its contents or insert ACCEPT ahead of our jump.
+dns_firewall_snapshot() (
+  for f in 4 6; do
+    tables=filter
+    case "$f:${1:-}:${2:-}" in 4:nat:*|6:*:nat) tables='filter nat' ;; esac
+    for t in $tables; do
+      rules=$(dns_ipt "$f" -t "$t" -S) || return 1
+      printf '%s\n' "$rules" | awk -v t="$t" '
+        $1=="-A" && $2=="OUTPUT" && !out++ {print; if($0!="-A OUTPUT -j " (t=="nat" ? "WGKSU_DNS" : "WGKSU_DNS_BLOCK")) bad=1}
+        t=="nat" && $1=="-A" && $2=="POSTROUTING" && !post++ {print; if($0!="-A POSTROUTING -j WGKSU_DNS_POST") bad=1}
+        $1=="-A" && ($2=="WGKSU_DNS_BLOCK" || $2=="WGKSU_DNS" || $2=="WGKSU_DNS_POST") {print; owned++}
+        END { exit (bad || !out || !owned || (t=="nat" && !post)) }
+      ' || return 1
+    done
+  done
+)
+
 sync_dns_redirect() {
-  quiet_log="${1:-0}"
-  find_active_dns_targets
-  cleanup_dns_iptables_family 4
-  cleanup_dns_iptables_family 6
-
-  if [ -z "$active_dns4" ] && [ -z "$active_dns6" ]; then
-    rm -f "$wg_data/dns.active"
-    restore_underlay_dns
-    return 0
+  find_active_dns_targets || return 1
+  if [ -z "$active_dns_all" ]; then cleanup_dns_redirect; return $?; fi
+  if [ "${2:-}" != filters-ready ]; then install_dns_filters || return 1; fi
+  add_dns_host_routes || return 1
+  v4_mode=$(configure_dns_family 4 "$active_dns4") || return 1
+  v6_mode=$(configure_dns_family 6 "$active_dns6") || return 1
+  if ! apply_resolver_policy; then
+    wg_log "$active_dns_iface" "could not publish configured DNS to Android; refusing partial DNS setup"
+    return 1
   fi
-
-  # Ensure remote DNS servers themselves always route through their WireGuard interface
-  [ -n "$active_dns4" ] && add_dns_host_routes "$active_dns4_iface" "$active_dns4"
-  [ -n "$active_dns6" ] && add_dns_host_routes "$active_dns6_iface" "$active_dns6"
-
-  private_dns_mode=""
-  if command -v settings >/dev/null 2>&1; then
-    private_dns_mode=$(settings get global private_dns_mode 2>/dev/null | tr -d '\r\n ')
-  fi
-  dot_guard=0
-  [ "$private_dns_mode" != "hostname" ] && dot_guard=1
-
-  v4_nat_ok=0
-  v6_mode="off"
-
-  # --- IPv4 DNS redirect ---
-  if [ -n "$active_dns4" ]; then
-    if ipt4 -t nat -N WGKSU_DNS && ipt4 -t nat -N WGKSU_DNS_POST; then
-      ipt4 -t nat -A WGKSU_DNS -d 127.0.0.0/8 -j RETURN
-      ipt4 -t nat -A WGKSU_DNS -o lo -j RETURN
-      for ep_file in "$wg_data"/endpoint-routes.*; do
-        [ -f "$ep_file" ] || continue
-        case "$ep_file" in *.lock*|*.tmp|*.changed.*|*.missing.*) continue ;; esac
-        while read -r ef ea; do
-          [ "$ef" = "4" ] && [ -n "$ea" ] && ipt4 -t nat -A WGKSU_DNS -d "${ea}/32" -j RETURN
-        done < "$ep_file"
-      done
-      ipt4 -t nat -A WGKSU_DNS -p udp --dport 53 -j DNAT --to-destination "${active_dns4}:53"
-      ipt4 -t nat -A WGKSU_DNS -p tcp --dport 53 -j DNAT --to-destination "${active_dns4}:53"
-
-      wg_ip4=$(iface_first_ip4 "$active_dns4_iface")
-      if [ -n "$wg_ip4" ]; then
-        ipt4 -t nat -A WGKSU_DNS_POST -o "$active_dns4_iface" -p udp --dport 53 -j SNAT --to-source "$wg_ip4" || \
-          ipt4 -t nat -A WGKSU_DNS_POST -o "$active_dns4_iface" -p udp --dport 53 -j MASQUERADE || true
-        ipt4 -t nat -A WGKSU_DNS_POST -o "$active_dns4_iface" -p tcp --dport 53 -j SNAT --to-source "$wg_ip4" || \
-          ipt4 -t nat -A WGKSU_DNS_POST -o "$active_dns4_iface" -p tcp --dport 53 -j MASQUERADE || true
-      else
-        ipt4 -t nat -A WGKSU_DNS_POST -o "$active_dns4_iface" -p udp --dport 53 -j MASQUERADE || true
-        ipt4 -t nat -A WGKSU_DNS_POST -o "$active_dns4_iface" -p tcp --dport 53 -j MASQUERADE || true
-      fi
-
-      if ipt4 -t nat -I OUTPUT 1 -j WGKSU_DNS && ipt4 -t nat -I POSTROUTING 1 -j WGKSU_DNS_POST; then
-        v4_nat_ok=1
-      fi
-    fi
-
-    if [ "$dot_guard" = "1" ] && ipt4 -t filter -N WGKSU_DNS_BLOCK; then
-      ipt4 -t filter -A WGKSU_DNS_BLOCK -d 127.0.0.0/8 -j RETURN
-      ipt4 -t filter -A WGKSU_DNS_BLOCK -o lo -j RETURN
-      ipt4 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j REJECT --reject-with tcp-reset || \
-        ipt4 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j REJECT || \
-        ipt4 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j DROP || true
-      ipt4 -t filter -I OUTPUT 1 -j WGKSU_DNS_BLOCK || true
-    fi
-  elif [ -n "$active_dns6" ]; then
-    # IPv6-only DNS configured: reject IPv4 port 53 so netd immediately uses IPv6 DNS
-    if ipt4 -t filter -N WGKSU_DNS_BLOCK; then
-      ipt4 -t filter -A WGKSU_DNS_BLOCK -d 127.0.0.0/8 -j RETURN
-      ipt4 -t filter -A WGKSU_DNS_BLOCK -o lo -j RETURN
-      ipt4 -t filter -A WGKSU_DNS_BLOCK -p udp --dport 53 -j REJECT || ipt4 -t filter -A WGKSU_DNS_BLOCK -p udp --dport 53 -j DROP || true
-      ipt4 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 53 -j REJECT || ipt4 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 53 -j DROP || true
-      if [ "$dot_guard" = "1" ]; then
-        ipt4 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j REJECT || ipt4 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j DROP || true
-      fi
-      ipt4 -t filter -I OUTPUT 1 -j WGKSU_DNS_BLOCK || true
-    fi
-  fi
-
-  # --- IPv6 DNS redirect (or leak block when only IPv4 DNS is configured) ---
-  if [ -n "$active_dns6" ]; then
-    if ipt6 -t nat -N WGKSU_DNS && ipt6 -t nat -N WGKSU_DNS_POST; then
-      ipt6 -t nat -A WGKSU_DNS -d ::1/128 -j RETURN
-      ipt6 -t nat -A WGKSU_DNS -o lo -j RETURN
-      ipt6 -t nat -A WGKSU_DNS -d fe80::/10 -j RETURN
-      for ep_file in "$wg_data"/endpoint-routes.*; do
-        [ -f "$ep_file" ] || continue
-        case "$ep_file" in *.lock*|*.tmp|*.changed.*|*.missing.*) continue ;; esac
-        while read -r ef ea; do
-          [ "$ef" = "6" ] && [ -n "$ea" ] && ipt6 -t nat -A WGKSU_DNS -d "${ea}/128" -j RETURN
-        done < "$ep_file"
-      done
-      ipt6 -t nat -A WGKSU_DNS -p udp --dport 53 -j DNAT --to-destination "[${active_dns6}]:53"
-      ipt6 -t nat -A WGKSU_DNS -p tcp --dport 53 -j DNAT --to-destination "[${active_dns6}]:53"
-
-      wg_ip6=$(iface_first_ip6 "$active_dns6_iface")
-      if [ -n "$wg_ip6" ]; then
-        ipt6 -t nat -A WGKSU_DNS_POST -o "$active_dns6_iface" -p udp --dport 53 -j SNAT --to-source "$wg_ip6" || \
-          ipt6 -t nat -A WGKSU_DNS_POST -o "$active_dns6_iface" -p udp --dport 53 -j MASQUERADE || true
-        ipt6 -t nat -A WGKSU_DNS_POST -o "$active_dns6_iface" -p tcp --dport 53 -j SNAT --to-source "$wg_ip6" || \
-          ipt6 -t nat -A WGKSU_DNS_POST -o "$active_dns6_iface" -p tcp --dport 53 -j MASQUERADE || true
-      else
-        ipt6 -t nat -A WGKSU_DNS_POST -o "$active_dns6_iface" -p udp --dport 53 -j MASQUERADE || true
-        ipt6 -t nat -A WGKSU_DNS_POST -o "$active_dns6_iface" -p tcp --dport 53 -j MASQUERADE || true
-      fi
-
-      if ipt6 -t nat -I OUTPUT 1 -j WGKSU_DNS && ipt6 -t nat -I POSTROUTING 1 -j WGKSU_DNS_POST; then
-        v6_mode="nat"
-      fi
-    fi
-
-    if [ "$v6_mode" = "nat" ]; then
-      # Reject link-local IPv6 DNS (fe80::1%wlan0) and opportunistic DoT 853
-      if ipt6 -t filter -N WGKSU_DNS_BLOCK; then
-        ipt6 -t filter -A WGKSU_DNS_BLOCK -d ::1/128 -j RETURN
-        ipt6 -t filter -A WGKSU_DNS_BLOCK -o lo -j RETURN
-        ipt6 -t filter -A WGKSU_DNS_BLOCK -d fe80::/10 -p udp --dport 53 -j REJECT || ipt6 -t filter -A WGKSU_DNS_BLOCK -d fe80::/10 -p udp --dport 53 -j DROP || true
-        ipt6 -t filter -A WGKSU_DNS_BLOCK -d fe80::/10 -p tcp --dport 53 -j REJECT || ipt6 -t filter -A WGKSU_DNS_BLOCK -d fe80::/10 -p tcp --dport 53 -j DROP || true
-        if [ "$dot_guard" = "1" ]; then
-          ipt6 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j REJECT || ipt6 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j DROP || true
-        fi
-        ipt6 -t filter -I OUTPUT 1 -j WGKSU_DNS_BLOCK || true
-      fi
-    fi
-  fi
-
-  # If only IPv4 DNS is configured (or kernel lacks ip6tables nat), reject IPv6 port 53
-  # so Android netd immediately falls back to IPv4 DNS -> redirected through the tunnel!
-  if [ "$v6_mode" != "nat" ] && [ -n "$active_dns4" ]; then
-    if ipt6 -t filter -N WGKSU_DNS_BLOCK; then
-      ipt6 -t filter -A WGKSU_DNS_BLOCK -d ::1/128 -j RETURN
-      ipt6 -t filter -A WGKSU_DNS_BLOCK -o lo -j RETURN
-      ipt6 -t filter -A WGKSU_DNS_BLOCK -p udp --dport 53 -j REJECT || ipt6 -t filter -A WGKSU_DNS_BLOCK -p udp --dport 53 -j DROP || true
-      ipt6 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 53 -j REJECT || ipt6 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 53 -j DROP || true
-      if [ "$dot_guard" = "1" ]; then
-        ipt6 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j REJECT || ipt6 -t filter -A WGKSU_DNS_BLOCK -p tcp --dport 853 -j DROP || true
-      fi
-      if ipt6 -t filter -I OUTPUT 1 -j WGKSU_DNS_BLOCK; then
-        v6_mode="block"
-      fi
-    fi
-  fi
-
-  # Flush Android DNS resolver cache (Android 10+ dnsresolver AIDL + legacy ndc)
+  dns_firewall_snapshot "$v4_mode" "$v6_mode" > "$wg_data/dns.rules" || return 1
+  printf 'IFACE=%s\nDNS_SERVERS=%s\nV4_MODE=%s\nV6_MODE=%s\n' \
+    "$active_dns_iface" "$active_dns_all" "$v4_mode" "$v6_mode" > "$wg_data/dns.active.tmp" &&
+    mv -f "$wg_data/dns.active.tmp" "$wg_data/dns.active" || return 1
+  rm -f "$wg_data/.dns-pending"
   flush_android_dns_cache
-
-  mkdir -p "$wg_data"
-  printf 'DNS4=%s\nDNS6=%s\nDNS4_IFACE=%s\nDNS6_IFACE=%s\nV4_NAT=%s\nV6_MODE=%s\nDOT_GUARD=%s\n' \
-    "$active_dns4" "$active_dns6" "$active_dns4_iface" "$active_dns6_iface" "$v4_nat_ok" "$v6_mode" "$dot_guard" \
-    > "$wg_data/dns.active"
-
-  if [ "$quiet_log" != "1" ]; then
-    wg_log "${active_dns4_iface:-${active_dns6_iface:-dns}}" \
-      "global DNS redirect active (v4=${active_dns4:-none}[nat=${v4_nat_ok}], v6=${active_dns6:-none}[mode=${v6_mode}], dot_guard=${dot_guard})"
+  if [ "${1:-0}" != 1 ]; then
+    wg_log "$active_dns_iface" "strict tunnel DNS active (servers=$active_dns_all, v4=$v4_mode, v6=$v6_mode)"
   fi
+}
 
-  # Carriers that send no DNS leave netd with nothing to query: fill in the tunnel DNS
-  ensure_underlay_dns || true
-  return 0
+dns_policy_intact() {
+  [ ! -f "$wg_data/.dns-pending" ] && [ -s "$wg_data/dns.rules" ] || return 1
+  dns_saved=$(cat "$wg_data/dns.active" 2>/dev/null) || return 1
+  IFS=' ' read -r v4_mode v6_mode <<EOF_MODES
+$(printf '%s\n' "$dns_saved" | awk -F= '$1=="V4_MODE" {v4=$2} $1=="V6_MODE" {v6=$2} END {print v4,v6}')
+EOF_MODES
+  for m in "$v4_mode" "$v6_mode"; do case "$m" in nat|direct|block) ;; *) return 1 ;; esac; done
+  printf '%s\n' "$dns_saved" | grep -Fxq "IFACE=$active_dns_iface" &&
+    printf '%s\n' "$dns_saved" | grep -Fxq "DNS_SERVERS=$active_dns_all" || return 1
+  live=$(dns_firewall_snapshot "$v4_mode" "$v6_mode") || return 1
+  [ "$live" = "$(cat "$wg_data/dns.rules")" ]
 }
 
 ensure_dns_redirect_intact() {
-  find_active_dns_targets
-  if [ -z "$active_dns4" ] && [ -z "$active_dns6" ]; then
-    if [ -f "$wg_data/dns.active" ]; then
-      cleanup_dns_redirect
+  find_active_dns_targets || return 1
+  if [ -z "$active_dns_all" ]; then cleanup_dns_redirect; return $?; fi
+  if dns_policy_intact; then
+    # Keep the host routes correct across Android network changes without
+    # tearing down any firewall chains or flushing healthy resolver caches.
+    if ! add_dns_host_routes || ! apply_resolver_policy; then
+      : > "$wg_data/.dns-pending"
+      return 1
     fi
-    return 0
-  fi
-
-  need_reapply=0
-  if [ -n "$active_dns4" ]; then
-    ipt4 -t nat -C OUTPUT -j WGKSU_DNS || need_reapply=1
-    ipt4 -t nat -C POSTROUTING -j WGKSU_DNS_POST || need_reapply=1
-  fi
-  if [ -n "$active_dns6" ]; then
-    ipt6 -t nat -C OUTPUT -j WGKSU_DNS || ipt6 -t filter -C OUTPUT -j WGKSU_DNS_BLOCK || need_reapply=1
-  elif [ -n "$active_dns4" ]; then
-    ipt6 -t filter -C OUTPUT -j WGKSU_DNS_BLOCK || need_reapply=1
-  fi
-
-  if [ "$need_reapply" = "1" ]; then
-    sync_dns_redirect 1
   else
-    [ -n "$active_dns4" ] && add_dns_host_routes "$active_dns4_iface" "$active_dns4"
-    [ -n "$active_dns6" ] && add_dns_host_routes "$active_dns6_iface" "$active_dns6"
+    sync_dns_redirect 1
   fi
 }
 
 print_dns_status() {
   find_active_dns_targets
-  v4_live=0
-  v6_mode="off"
   dot_live=0
-  if [ -n "$active_dns4" ] && ipt4 -t nat -C OUTPUT -j WGKSU_DNS && ipt4 -t nat -C POSTROUTING -j WGKSU_DNS_POST; then
-    v4_live=1
-  fi
-  if ipt6 -t nat -C OUTPUT -j WGKSU_DNS && ipt6 -t nat -C POSTROUTING -j WGKSU_DNS_POST; then
-    v6_mode="nat"
-  elif ipt6 -t filter -C OUTPUT -j WGKSU_DNS_BLOCK; then
-    v6_mode="block"
-  fi
-  if ipt4 -t filter -C OUTPUT -j WGKSU_DNS_BLOCK || ipt6 -t filter -C OUTPUT -j WGKSU_DNS_BLOCK; then
-    dot_live=1
-  fi
-  printf 'DNS4=%s\nDNS6=%s\nDNS4_IFACE=%s\nDNS6_IFACE=%s\nV4_NAT=%s\nV6_MODE=%s\nDOT_GUARD=%s\n' \
-    "$active_dns4" "$active_dns6" "$active_dns4_iface" "$active_dns6_iface" "$v4_live" "$v6_mode" "$dot_live"
+  if [ -n "$active_dns_all" ] && dns_policy_intact; then dot_live=1
+  else v4_mode=off; v6_mode=off; fi
+  v4_live=0
+  [ "$v4_mode" != nat ] || v4_live=1
+  printf 'DNS4=%s\nDNS6=%s\nDNS4_IFACE=%s\nDNS6_IFACE=%s\nV4_NAT=%s\nV4_MODE=%s\nV6_MODE=%s\nDOT_GUARD=%s\nDNS_SERVERS=%s\n' \
+    "$active_dns4" "$active_dns6" "$active_dns4_iface" "$active_dns6_iface" "$v4_live" "$v4_mode" "$v6_mode" "$dot_live" "$active_dns_all"
 }
-
 
 # --- Underlay-Aware Tunnel MTU & TCP MSS Clamping (prevents cellular HTTPS PMTU blackholes) ---
 
@@ -1977,7 +2120,10 @@ check_autotunnel_start_guard() {
 rollback_iface_setup() {
   wg_log "$1" "startup failed at $2; rolling back interface"
   printf '%s%s (%s)\n' "$msg_error_iface_setup" "$1" "$2" >&2
-  ip link del "$1" 2>>"$log_file" || wg_log "$1" "failed to remove incomplete interface"
+  if ! ip link del "$1" 2>>"$log_file" && ! ip link set "$1" down 2>>"$log_file"; then
+    wg_log "$1" "could not remove or disable incomplete interface; retaining DNS protection until stop"
+    return 1
+  fi
   # The route journal may include pre-existing/shared physical routes that
   # merely matched. Only remove routes this start actually added.
   delete_stale_endpoint_routes "$start_route_changes" /dev/null
@@ -1986,6 +2132,12 @@ rollback_iface_setup() {
   rm -f "$wg_data/mtu.$1" "$wg_data/dns.$1"
   # Leave the incomplete marker if the link couldn't be deleted.
   ip link show "$1" >/dev/null 2>&1 || rm -f "$wg_data/.starting.$1"
+  configuring_iface=""
+  dns_stage_iface=""
+  if [ "${start_dns_touched:-0}" = 1 ]; then
+    sync_policy_rules || true
+    sync_dns_redirect 1 || wg_log dns "failed to restore previous DNS policy after rollback"
+  fi
 }
 
 # The endpoint lock only protects the route journal. Start/stop/restart must
@@ -2000,14 +2152,26 @@ tunnel_operation() {
 # when it launches flock. The worker runs foreground operations only.
 locked_tunnel_operation() {
   exec 8>>"$wg_data/tunnel-state.lock.fd" || return 1
+  case "$2" in start|stop|restart) queued=$(date +%s) ;; esac
   case "$1" in
     busybox) "$busybox" flock 8 || return 1 ;;
     system) flock 8 || return 1 ;;
     *) return 1 ;;
   esac
+  worker_flock=$1
   shift
   # Keep FD 8 in this shell, not in Android services or other children.
-  dispatch_tunnel_operation "$@" 8>&-
+  case "$1" in
+    start|stop|restart)
+      operation_started=$(date +%s)
+      operation_status=0
+      dispatch_tunnel_operation "$@" 8>&- || operation_status=$?
+      operation_elapsed=$(($(date +%s) - operation_started))
+      wg_log "${2:-all}" "$1 transaction finished in ${operation_elapsed}s (lock_wait=$((operation_started - queued))s, status=$operation_status)"
+      return "$operation_status"
+      ;;
+    *) dispatch_tunnel_operation "$@" 8>&- ;;
+  esac
 }
 
 dispatch_tunnel_operation() {
@@ -2032,6 +2196,7 @@ dispatch_tunnel_operation() {
     reresolve) reresolve_dns_locked "$2" ;;
     check-dns) ensure_dns_redirect_intact ;;
     check-underlay-dns) ensure_underlay_dns ;;
+    recover-dns) if ! any_running; then cleanup_dns_redirect; fi ;;
     *) return 1 ;;
   esac
 }
@@ -2107,6 +2272,7 @@ wg_up_locked() {
     fi
     if iface_running "$iface"; then
       repair_iface_addresses "$iface" "$conf" || return 1
+      ensure_dns_redirect_intact || return 1
       set_manual_pause "$iface" 0
       echo "$iface$msg_iface_already_up"
       return 0
@@ -2148,6 +2314,13 @@ wg_up_locked() {
   mtu=$(extract_interface_field "$conf" "mtu")
   mtu="${mtu##*,}"
 
+  if [ -n "$dns" ]; then
+    if ! dns_address_check valid "$dns" ""; then
+      wg_log "$iface" "DNS must contain a comma-separated list of literal IPv4/IPv6 server addresses"
+      return 1
+    fi
+  fi
+
   # Keep the link invisible during Android DNS lookups. If only wg's native
   # resolver works, let it try once, without its minute-long EAI_AGAIN loop.
   tmpconf=$(mktemp "$wg_data/.wg_${iface}.XXXXXX") || return 1
@@ -2170,6 +2343,7 @@ wg_up_locked() {
 
   start_route_changes="${tmpconf}.added"
   start_routes_pinned=0
+  start_dns_touched=0
   if ! WG_ENDPOINT_RESOLUTION_RETRIES=0 "$WG" setconf "$iface" "$tmpconf" 2>>"$log_file"; then
     rm -f "$tmpconf"
     wg_log "$iface" "wg setconf failed"
@@ -2233,6 +2407,21 @@ EOF
     echo 2 > "/proc/sys/net/ipv4/conf/$iface/rp_filter" 2>/dev/null || true
   fi
 
+  filters_ready=""
+  if [ -n "$dns" ]; then
+    # Install the final allowlists BEFORE link-up. On repair/owner change the
+    # filter replacement is atomic and never exposes an empty chain.
+    dns_stage_iface="$2"
+    start_dns_touched=1
+    if ! printf '%s\n' "$dns" > "$wg_data/dns.$2" || ! find_active_dns_targets ||
+        ! install_dns_filters || ! ensure_private_dns_off; then
+      rollback_iface_setup "$2" "DNS guard"
+      return 1
+    fi
+    dns_stage_iface=""
+    filters_ready=filters-ready
+  fi
+
   # bring up
   if ! ip link set "$iface" up 2>>"$log_file"; then
     rollback_iface_setup "$iface" "link up"
@@ -2253,35 +2442,20 @@ EOF
     return 1
   fi
 
-  rm -f "$start_route_changes"
-
-  # DNS (legacy system property + global iptables/ip6tables tunnel DNS redirect)
-  if [ -n "$dns" ]; then
-    printf '%s\n' "$dns" > "$wg_data/dns.${iface}"
-    printf '%s\n' "$dns" | tr ',' '\n' | {
-      i=1
-      while IFS= read -r d; do
-        [ -n "$d" ] || continue
-        ndc resolver setnetdns "$iface" "" "$d" >/dev/null 2>&1 || \
-          setprop "net.dns${i}" "$d" 2>/dev/null
-        i=$((i + 1))
-      done
-    }
-  else
-    rm -f "$wg_data/dns.${iface}"
+  start_dns_touched=1
+  if ! sync_dns_redirect 0 "$filters_ready"; then
+    rollback_iface_setup "$2" "strict DNS"
+    return 1
   fi
-
-  # clamp TCP MSS on tunnel interfaces to prevent TLS/HTTPS PMTU blackholes on cellular links
   sync_mss_clamping
 
-  # enforce global DNS through the tunnel when DNS = is configured
-  sync_dns_redirect 0
+  rm -f "$start_route_changes"
 
   # clear any manual-stop auto-tunnel pause once user starts the tunnel
   set_manual_pause "$iface" 0
 
   # clear Pixel/Android "No Internet" (!) state if NetworkMonitor failed before tunnel came up
-  revalidate_unvalidated_networks 0 || true
+  revalidate_unvalidated_networks 0 1 || true
 
   rm -f "$wg_data/.starting.$2" || return 1
   echo "$2$msg_iface_up"
@@ -2301,7 +2475,7 @@ wg_down_locked() {
     [ ! -f "$(endpoint_routes_file "$iface")" ] || remove_endpoint_routes "$iface"
     sync_policy_rules
     sync_mss_clamping
-    sync_dns_redirect 1
+    sync_dns_redirect 1 || return 1
     echo "$iface$msg_iface_not_up"
     return
   fi
@@ -2315,7 +2489,7 @@ wg_down_locked() {
   remove_endpoint_routes "$iface"
   sync_policy_rules
   sync_mss_clamping
-  sync_dns_redirect 1
+  sync_dns_redirect 1 || return 1
 
   echo "$iface$msg_iface_down"
 }
@@ -2490,13 +2664,20 @@ show_status() {
 
 # --- DNS re-resolve for domain endpoints ---
 # resolve hostname to IP using available Android tools
+endpoint_lookup() {
+  left=$((lookup_deadline - $(date +%s)))
+  [ "$left" -gt 0 ] || return 1
+  if command -v timeout >/dev/null 2>&1; then timeout "$left" "$@"
+  else "$busybox" timeout "$left" "$@"; fi
+}
+
 resolve_host4() {
   host="$1"
-  addr=$(getent hosts "$host" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+){3}$/) { print $i; exit } }')
+  addr=$(endpoint_lookup getent hosts "$host" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+){3}$/) { print $i; exit } }')
   [ -n "$addr" ] && echo "$addr" && return
-  addr=$(ping -c1 -W1 "$host" 2>/dev/null | grep -oE '\([0-9]+(\.[0-9]+){3}\)' | head -1 | tr -d '()')
+  addr=$(endpoint_lookup ping -c1 -W1 "$host" 2>/dev/null | grep -oE '\([0-9]+(\.[0-9]+){3}\)' | head -1 | tr -d '()')
   [ -n "$addr" ] && echo "$addr" && return
-  addr=$($busybox nslookup "$host" 2>/dev/null | awk '
+  addr=$(endpoint_lookup "$busybox" nslookup "$host" 2>/dev/null | awk '
     /^Name:/ || /^Non-authoritative answer:/ { answer = 1; next }
     answer {
       for (i = 1; i <= NF; i++) {
@@ -2514,17 +2695,17 @@ resolve_host4() {
 
 resolve_host6() {
   host="$1"
-  addr=$(getent hosts "$host" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*$/) { print $i; exit } }')
+  addr=$(endpoint_lookup getent hosts "$host" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*$/) { print $i; exit } }')
   is_ipv6 "$addr" && echo "$addr" && return
   if command -v ping6 >/dev/null 2>&1; then
-    addr=$(ping6 -c1 -W1 "$host" 2>/dev/null | grep -oE '([0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f:]+' | head -1)
+    addr=$(endpoint_lookup ping6 -c1 -W1 "$host" 2>/dev/null | grep -oE '([0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f:]+' | head -1)
     is_ipv6 "$addr" && echo "$addr" && return
   fi
   if command -v ping >/dev/null 2>&1; then
-    addr=$(ping -6 -c1 -W1 "$host" 2>/dev/null | grep -oE '([0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f:]+' | head -1)
+    addr=$(endpoint_lookup ping -6 -c1 -W1 "$host" 2>/dev/null | grep -oE '([0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f:]+' | head -1)
     is_ipv6 "$addr" && echo "$addr" && return
   fi
-  addr=$($busybox nslookup "$host" 2>/dev/null | awk '
+  addr=$(endpoint_lookup "$busybox" nslookup "$host" 2>/dev/null | awk '
     /^Name:/ || /^Non-authoritative answer:/ { answer = 1; next }
     answer {
       for (i = 1; i <= NF; i++) {
@@ -2542,8 +2723,9 @@ resolve_host6() {
   is_ipv6 "$addr" && echo "$addr"
 }
 
-resolve_host() {
+resolve_host() (
   host="$1"
+  lookup_deadline=$(($(date +%s) + 5))
   if [ -z "$(get_underlay_default_route 4)" ] && [ -n "$(get_underlay_default_route 6)" ]; then
     addr=$(resolve_host6 "$host")
     [ -n "$addr" ] && echo "$addr" && return
@@ -2553,7 +2735,7 @@ resolve_host() {
   addr=$(resolve_host4 "$host")
   [ -n "$addr" ] && echo "$addr" && return
   resolve_host6 "$host"
-}
+)
 
 # re-resolve domain endpoints for running interfaces, update if IP changed
 reresolve_dns() {
@@ -2567,11 +2749,6 @@ reresolve_dns_locked() {
     iface=$(basename "$conf" .conf)
     [ -n "$filter" ] && [ "$filter" != "$iface" ] && continue
     iface_running "$iface" || continue
-    if ! refresh_endpoint_routes "$conf" "$iface"; then
-      wg_log "$iface" "skipping DNS endpoint update because endpoint routes could not be locked"
-      continue
-    fi
-
     # parse each peer's public key and endpoint from conf
     awk '
       {
@@ -2595,13 +2772,24 @@ reresolve_dns_locked() {
       [ -z "$new_ip" ] && continue
 
       # get current endpoint IP from wg show
-      cur=$($WG show "$iface" endpoints 2>/dev/null | grep "^${pubkey}" | awk '{print $2}')
+      cur=$($WG show "$iface" endpoints 2>/dev/null | awk -v pk="$pubkey" '$1 == pk { print $2; exit }')
       cur_ip=$(endpoint_host "$cur")
 
       if [ "$new_ip" != "$cur_ip" ]; then
-        $WG set "$iface" peer "$pubkey" endpoint "$(format_endpoint "$new_ip" "$port")" 2>>"$log_file"
-        echo "[reresolve] $iface: $host changed $cur_ip -> $new_ip"
-        echo "$(date '+%Y-%m-%d %H:%M:%S') $iface: $host $cur_ip -> $new_ip" >> "$reresolve_log"
+        pin_tmp=$(mktemp "$wg_data/.reresolve-routes.XXXXXX") || continue
+        if is_ipv6 "$new_ip"; then pin_family=6; else pin_family=4; fi
+        # Pin the same answer that will be given to wg, before changing it.
+        if add_endpoint_route "$pin_family" "$iface" "$new_ip" "$pin_tmp" 0 "$pin_tmp.added" &&
+            $WG set "$iface" peer "$pubkey" endpoint "$(format_endpoint "$new_ip" "$port")" 2>>"$log_file"; then
+          echo "[reresolve] $iface: $host changed $cur_ip -> $new_ip"
+          echo "$(date '+%Y-%m-%d %H:%M:%S') $iface: $host $cur_ip -> $new_ip" >> "$reresolve_log"
+          # Re-read kernel endpoints once, with no second DNS lookup.
+          refresh_endpoint_routes "$conf" "$iface" runtime || true
+        else
+          delete_stale_endpoint_routes "$pin_tmp.added" /dev/null
+          wg_log "$iface" "failed to apply re-resolved endpoint $host"
+        fi
+        rm -f "$pin_tmp" "$pin_tmp.added"
       fi
     done
   done
@@ -2624,6 +2812,14 @@ normalize_ssid() {
     ""|"<unknown ssid>"|"0x"|"null"|"(none)") echo "" ;;
     *) printf '%s\n' "$raw_ssid" ;;
   esac
+}
+
+# A connectivity dump can be large. Keep only the lines used by the three
+# network probes so a single sample describes both the transport and its SIM.
+network_state_snapshot() {
+  dumpsys connectivity --short 2>/dev/null | awk '
+    /Active default network:|NetworkAgentInfo\{/ || (/WIFI/ && /CONNECTED\/CONNECTED/ && /extra:/)
+  '
 }
 
 detect_wifi_ssid() {
@@ -2676,7 +2872,7 @@ detect_wifi_ssid() {
     fi
 
     # 3. dumpsys connectivity extra SSID fallback
-    ssid=$(dumpsys connectivity 2>/dev/null | awk '
+    ssid=$(awk '
       /WIFI/ && /CONNECTED\/CONNECTED/ && /extra:/ {
         line = $0
         sub(/^.*extra:[[:space:]]*/, "", line)
@@ -2685,7 +2881,10 @@ detect_wifi_ssid() {
         print line
         exit
       }
-    ')
+    ' <<EOF
+${1-$(network_state_snapshot)}
+EOF
+    )
     ssid=$(normalize_ssid "$ssid")
     if [ -n "$ssid" ]; then
       printf '%s\n' "$ssid"
@@ -2712,7 +2911,7 @@ detect_sim_info() {
 
   if command -v dumpsys >/dev/null 2>&1; then
     # Prefer the exact mSubId of the active INTERNET cellular network from dumpsys connectivity
-    conn_sub=$(dumpsys connectivity 2>/dev/null | awk '
+    conn_sub=$(awk '
       /Active default network:[[:space:]]*[0-9]+/ {
         line = $0; sub(/^.*Active default network:[[:space:]]*/, "", line); sub(/[^0-9].*$/, "", line)
         def_net = line; next
@@ -2733,7 +2932,10 @@ detect_sim_info() {
         if (fallback == "") fallback = sub_id
       }
       END { if (exact != "") print exact; else if (fallback != "") print fallback }
-    ')
+    ' <<EOF
+${1-$(network_state_snapshot)}
+EOF
+    )
     case "$conn_sub" in
       ""|*[!0-9]*) ;;
       *) data_sub_id="$conn_sub" ;;
@@ -2851,7 +3053,8 @@ detect_sim_info() {
 
 detect_active_transport() {
   if command -v dumpsys >/dev/null 2>&1; then
-    conn_transport=$(dumpsys connectivity 2>/dev/null | awk '
+    conn_transport=$(awk -v mode="${2:-}" '
+      /Active default network:[[:space:]]*none([[:space:]]|$)/ { no_default = 1; next }
       /Active default network:[[:space:]]*[0-9]+/ {
         line = $0
         sub(/^.*Active default network:[[:space:]]*/, "", line)
@@ -2899,8 +3102,13 @@ detect_active_transport() {
         else if (has_wifi) print "wifi"
         else if (has_mobile) print "mobile"
         else if (has_other) print "other"
+        # No active network: do not scan stale routing tables for a display label.
+        else if (mode == "notification" && no_default) print "none"
       }
-    ')
+    ' <<EOF
+${1-$(network_state_snapshot)}
+EOF
+    )
     if [ -n "$conn_transport" ]; then
       printf '%s\n' "$conn_transport"
       return 0
@@ -2920,15 +3128,23 @@ detect_active_transport() {
 }
 
 detect_network_state() {
-  net_transport=$(detect_active_transport)
+  state_snapshot=$(network_state_snapshot)
+  net_transport=$(detect_active_transport "$state_snapshot" "${1:-}")
   net_wifi_ssid=""
   if [ "$net_transport" = "wifi" ]; then
-    net_wifi_ssid=$(detect_wifi_ssid)
+    net_wifi_ssid=$(detect_wifi_ssid "$state_snapshot")
   fi
-  detect_sim_info
-  net_sim_slot="$sim_active"
-  net_sim1_name="$sim1_name"
-  net_sim2_name="$sim2_name"
+  if [ "${1:-}" != notification ] || [ "$net_transport" = mobile ]; then
+    detect_sim_info "$state_snapshot"
+    net_sim_slot="$sim_active"
+    net_sim1_name="$sim1_name"
+    net_sim2_name="$sim2_name"
+  else
+    net_sim_slot=none
+    net_sim1_name=""
+    net_sim2_name=""
+  fi
+  unset state_snapshot
 }
 
 list_saved_wifi_ssids() {
@@ -3321,7 +3537,7 @@ auto_tunnel_watch() {
     fi
     case "$refresh_routes" in
       force) any_running && repair_endpoint_routes "" 1 ;;
-      normal) any_running && repair_endpoint_routes ""; sync_status_notification ;;
+      normal) any_running && repair_endpoint_routes "" ;;
     esac
 
     sleep 3
@@ -3335,6 +3551,7 @@ notif_req_dir="${WGKSU_NOTIF_DIR:-/data/user/0/com.wireguard.ksu.status/files}"
 notif_req_file="$notif_req_dir/action.req"
 notif_pid_file="$wg_data/notifwatch.pid"
 notif_conf_file="$wg_data/notification"
+notif_state_file="$wg_data/.notification_state"
 
 get_notification_enabled() {
   if [ -f "$notif_conf_file" ]; then
@@ -3355,6 +3572,7 @@ set_notification_enabled() {
     sync_status_notification
   else
     notif_stop_daemon
+    rm -f "$notif_state_file"
     if command -v am >/dev/null 2>&1; then
       am broadcast --user 0 -n "${notif_pkg}/.StatusReceiver" -a "${notif_pkg}.CANCEL" >/dev/null 2>&1 || true
     fi
@@ -3371,10 +3589,11 @@ ensure_companion_installed() {
   fi
 
   pkg_installed=0
-  pm path "$notif_pkg" >/dev/null 2>&1 && pkg_installed=1
+  pm path --user 0 "$notif_pkg" 2>/dev/null | grep -q '^package:' && pkg_installed=1
   apk_stamp=""
   if [ -n "$apk_src" ]; then
-    apk_stamp=$(wc -c < "$apk_src" 2>/dev/null | tr -d ' ')
+    apk_stamp=$(sha256sum "$apk_src" 2>/dev/null | awk '{print $1}')
+    [ -n "$apk_stamp" ] || apk_stamp=$("$busybox" sha256sum "$apk_src" 2>/dev/null | awk '{print $1}')
   fi
   saved_stamp=$(cat "$wg_data/.companion_ver" 2>/dev/null || true)
 
@@ -3482,9 +3701,8 @@ sync_status_notification() {
     return 0
   fi
 
-  ensure_companion_installed || return 0
   load_status_strings
-  detect_network_state
+  detect_network_state notification
 
   n_iface=$(primary_iface_name 2>/dev/null || echo "wg0")
   n_state="stopped"
@@ -3501,13 +3719,7 @@ sync_status_notification() {
     n_ip6=$(iface_first_ip6 "$n_iface")
     n_mtu=$(ip link show "$n_iface" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="mtu"){print $(i+1); exit}}')
     find_active_dns_targets
-    if [ -n "$active_dns4" ] && [ -n "$active_dns6" ]; then
-      n_dns="${active_dns4}, ${active_dns6}"
-    elif [ -n "$active_dns4" ]; then
-      n_dns="$active_dns4"
-    elif [ -n "$active_dns6" ]; then
-      n_dns="$active_dns6"
-    fi
+    n_dns=$(printf '%s' "$active_dns_all" | sed 's/,/, /g')
   elif [ -n "$n_iface" ]; then
     n_blocked=$(get_notif_block_label "$n_iface")
     if is_manual_paused "$n_iface" && is_autotunnel_enabled_for "$n_iface"; then
@@ -3515,7 +3727,19 @@ sync_status_notification() {
     fi
   fi
 
-  am broadcast --user 0 \
+  # Share the last delivered payload with lifecycle workers as well as
+  # the poller. Explicit syncs and action toasts must always be delivered.
+  n_snapshot=$(printf '%s\n' "$status_locale" "$n_state" "$n_iface" "$n_ip4" "$n_ip6" "$n_mtu" "$n_dns" "$n_net" "$n_blocked")
+  if [ "${2:-}" = changed ] && [ -z "$notif_toast" ] && [ -d "$notif_req_dir" ] &&
+      [ "$n_snapshot" = "$(cat "$notif_state_file" 2>/dev/null)" ]; then
+    return 0
+  fi
+  ensure_companion_installed || return 0
+  # Android calls above can take time. Don't resurrect a notification that
+  # the user disabled while a sample (or companion install) was in progress.
+  [ "$(get_notification_enabled)" = 1 ] || return 0
+
+  if am broadcast --user 0 \
     -n "${notif_pkg}/.StatusReceiver" \
     -a "${notif_pkg}.UPDATE" \
     --es state "$n_state" \
@@ -3526,8 +3750,15 @@ sync_status_notification() {
     --es dns "$n_dns" \
     --es net "$n_net" \
     --es blocked "$n_blocked" \
-    --es toast "$notif_toast" >/dev/null 2>&1 || true
-  notif_ensure_daemon
+    --es toast "$notif_toast" >/dev/null 2>&1; then
+    mkdir -p "$wg_data"
+    if printf '%s\n' "$n_snapshot" > "${notif_state_file}.tmp.$$"; then
+      mv -f "${notif_state_file}.tmp.$$" "$notif_state_file"
+    fi
+  fi
+  # The poller already belongs to notif-watch. It must not respawn its parent
+  # if shutdown occurs between the liveness check and the broadcast.
+  [ -n "${2:-}" ] || notif_ensure_daemon
   return 0
 }
 
@@ -3543,7 +3774,7 @@ try_am_start_webui() {
     return 1
   }
   case "$am_out" in
-    *Error:*|*Exception*|*"does not exist"*|*"Unable to resolve"*|*"Permission Denial"*|*"Unknown option"*)
+    *Error:*|*"Error type "*|*Exception*|*"Failure calling service"*|*"does not exist"*|*"Unable to resolve"*|*"Permission Denial"*|*"Unknown option"*)
       wg_log notif "am start rejected $comp: $(printf '%s' "$am_out" | tr '\r\n' ' ' | cut -c1-160)"
       return 1
       ;;
@@ -3563,7 +3794,7 @@ try_am_start_ksu_deeplink() {
     -d "ksu://webui?id=WireGuard-KSU&token=${dl_tok}" \
     -p "$dl_pkg" 2>&1) || return 1
   case "$am_out" in
-    *Error:*|*Exception*|*"does not exist"*|*"Unable to resolve"*|*"Permission Denial"*|*"Unknown option"*)
+    *Error:*|*"Error type "*|*Exception*|*"Failure calling service"*|*"does not exist"*|*"Unable to resolve"*|*"Permission Denial"*|*"Unknown option"*)
       return 1
       ;;
   esac
@@ -3591,9 +3822,7 @@ find_webui_activity_in_pkg() {
 try_pkg_webui() {
   tp_pkg="$1"
   tp_primary="${2:-}"
-  if [ -n "$tp_primary" ]; then
-    try_am_start_webui "$tp_primary" && return 0
-  fi
+  # Caller already attempted tp_primary (empty for dynamically discovered packages).
   exact_comp=$(find_webui_activity_in_pkg "$tp_pkg" || true)
   if [ -n "$exact_comp" ] && [ "$exact_comp" != "$tp_primary" ]; then
     try_am_start_webui "$exact_comp" && return 0
@@ -3615,8 +3844,10 @@ try_pkg_webui() {
 }
 
 open_webui_panel() {
-  command -v am >/dev/null 2>&1 || return 1
-  fallback_pkg=""
+  command -v am >/dev/null 2>&1 || {
+    wg_log notif "cannot open WebUI: Android activity command unavailable"
+    return 1
+  }
 
   # 1. Try known KernelSU / KernelSU Next / SukiSU / APatch / WebUI-X / MMRL components
   for pair in \
@@ -3631,8 +3862,14 @@ open_webui_panel() {
     "com.dergoogler.mmrl/.ui.activity.webui.WebUIActivity" \
     "me.weishu.kernelsu.debug/.ui.webui.WebUIActivity"; do
     cand_pkg="${pair%%/*}"
-    if command -v pm >/dev/null 2>&1 && pm path "$cand_pkg" >/dev/null 2>&1; then
-      [ -z "$fallback_pkg" ] && fallback_pkg="$cand_pkg"
+    # Package discovery is advisory: root watchers may be unable to query package
+    # paths even though an explicit activity launch still works.
+    # Try the documented component before any pm/cmd visibility check.
+    try_am_start_webui "$pair" && return 0
+    # Only expand class-name alternatives for a known installed package; otherwise
+    # absent managers would cause many redundant ActivityManager launches.
+    if { pm path --user 0 "$cand_pkg" 2>/dev/null; cmd package path --user 0 "$cand_pkg" 2>/dev/null; } |
+        grep -q '^package:'; then
       try_pkg_webui "$cand_pkg" "$pair" && return 0
     fi
   done
@@ -3640,33 +3877,28 @@ open_webui_panel() {
   # 2. Dynamic discovery for custom/renamed KernelSU manager packages
   dyn_pkgs=""
   if command -v cmd >/dev/null 2>&1; then
-    q_out=$(cmd package query-activities --brief -a android.intent.action.VIEW -d "ksu://webui?id=WireGuard-KSU" 2>/dev/null || true)
-    r_out=$(cmd package resolve-activity --brief -a android.intent.action.VIEW -d "ksu://webui?id=WireGuard-KSU" 2>/dev/null || true)
-    dyn_pkgs=$(printf '%s\n%s\n' "$q_out" "$r_out" | awk -F/ '/\//{print $1}' | awk 'NF && !seen[$0]++')
+    q_out=$(cmd package query-activities --user 0 --brief -a android.intent.action.VIEW -d "ksu://webui?id=WireGuard-KSU" 2>/dev/null || true)
+    r_out=$(cmd package resolve-activity --user 0 --brief -a android.intent.action.VIEW -d "ksu://webui?id=WireGuard-KSU" 2>/dev/null || true)
+    dyn_pkgs=$(printf '%s\n%s\n' "$q_out" "$r_out" | awk -F/ '
+      NF == 2 {
+        pkg = $1
+        sub(/^[[:space:]]+/, "", pkg)
+        if (pkg ~ /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/ && !seen[pkg]++) print pkg
+      }')
   fi
-  if command -v pm >/dev/null 2>&1; then
-    pm_pkgs=$(pm list packages 2>/dev/null | sed 's/^package://' | grep -iE 'kernelsu|ksunext|sukisu|apatch|ksuwebui|mmrl|kowsu|wksu' || true)
-    if [ -n "$pm_pkgs" ]; then
-      dyn_pkgs=$(printf '%s\n%s\n' "$dyn_pkgs" "$pm_pkgs" | awk 'NF && !seen[$0]++')
-    fi
+  pm_pkgs=$({ pm list packages --user 0 2>/dev/null || cmd package list packages --user 0 2>/dev/null; } |
+    sed -n 's/^package://p' | grep -iE 'kernelsu|ksunext|sukisu|apatch|ksuwebui|mmrl|kowsu|wksu' || true)
+  if [ -n "$pm_pkgs" ]; then
+    dyn_pkgs=$(printf '%s\n%s\n' "$dyn_pkgs" "$pm_pkgs" | awk 'NF && !seen[$0]++')
   fi
 
   if [ -n "$dyn_pkgs" ]; then
     while IFS= read -r dyn_pkg; do
       [ -n "$dyn_pkg" ] || continue
-      [ -z "$fallback_pkg" ] && fallback_pkg="$dyn_pkg"
-      try_pkg_webui "$dyn_pkg" "" && return 0
+      try_pkg_webui "$dyn_pkg" "" </dev/null && return 0
     done <<EOF
 $dyn_pkgs
 EOF
-  fi
-
-  # 3. Last resort: open the discovered manager app directly so tap always gives feedback
-  if [ -n "$fallback_pkg" ] && command -v monkey >/dev/null 2>&1; then
-    monkey -p "$fallback_pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 && {
-      wg_log notif "opened manager app fallback: $fallback_pkg"
-      return 0
-    }
   fi
 
   wg_log notif "failed to open WebUI control panel (no compatible manager WebUIActivity found)"
@@ -3682,7 +3914,15 @@ handle_notif_action() {
 
   case "$act" in
     open-panel)
-      open_webui_panel || true
+      if ! open_webui_panel; then
+        load_status_strings
+        case "${status_locale:-en}" in
+          zh) panel_error="无法打开控制面板，请从管理器内打开模块" ;;
+          ru) panel_error="Не удалось открыть панель. Откройте модуль в менеджере." ;;
+          *) panel_error="Could not open the control panel. Open the module in your manager." ;;
+        esac
+        sync_status_notification "$panel_error"
+      fi
       ;;
     start)
       target_iface=$(primary_iface_name 2>/dev/null || true)
@@ -3757,28 +3997,85 @@ notif_ensure_daemon() {
   nohup sh "$wgksu_self" notif-watch </dev/null >/dev/null 2>&1 &
 }
 
+notif_status_watch() {
+  notif_status_parent="${1:-}"
+  case "$notif_status_parent" in
+    ""|*[!0-9]*) return 1 ;;
+  esac
+  notif_poll_mode=initial
+  notif_last_poll_sig=""
+  notif_sample_tick=0
+  # Never take the tunnel transaction lock here: DNS resolution and route
+  # repair can wait on Android, while the notification must follow handoffs.
+  while kill -0 "$notif_status_parent" 2>/dev/null && [ "$(get_notification_enabled)" = 1 ]; do
+    # netd's default-network rules and link state change on handoffs without
+    # querying Android services. Periodically sample even a stable signature
+    # for SSID/SIM names, addresses and DNS changes on the same interface.
+    notif_poll_sig=$({ ip -4 rule show; ip -6 rule show; ip -o link show; } 2>/dev/null)
+    notif_sample_tick=$((notif_sample_tick + 1))
+    if [ "$notif_poll_mode" = initial ] || [ -z "$notif_poll_sig" ] ||
+        [ "$notif_poll_sig" != "$notif_last_poll_sig" ] || [ "$notif_sample_tick" -ge 3 ]; then
+      sync_status_notification "" "$notif_poll_mode"
+      notif_poll_mode=changed
+      notif_last_poll_sig="$notif_poll_sig"
+      notif_sample_tick=0
+    fi
+    sleep 3
+  done
+}
+
+cleanup_notif_watch() {
+  if [ -n "${notif_inotify_pid:-}" ]; then
+    kill "$notif_inotify_pid" 2>/dev/null || true
+    wait "$notif_inotify_pid" 2>/dev/null || true
+  fi
+  if [ -n "${notif_status_pid:-}" ]; then
+    kill "$notif_status_pid" 2>/dev/null || true
+    wait "$notif_status_pid" 2>/dev/null || true
+  fi
+  [ -z "${notif_event_pipe:-}" ] || rm -f "$notif_event_pipe"
+  [ "$(cat "$notif_pid_file" 2>/dev/null)" != "$$" ] || rm -f "$notif_pid_file"
+}
+
 notif_watch() {
   mkdir -p "$wg_data"
   if notif_daemon_running; then
     return 0
   fi
   printf '%s\n' "$$" > "$notif_pid_file"
-  trap 'rm -f "$notif_pid_file"' 0 1 2 15
+  trap cleanup_notif_watch 0
+  trap 'exit 129' 1
+  trap 'exit 130' 2
+  trap 'exit 143' 15
+  # Keep status sampling independent of the blocking inotify/action loop.
+  # It also runs when every tunnel is stopped and Auto-Tunnel is disabled.
+  sh "$wgksu_self" notif-status-watch "$$" </dev/null >/dev/null 2>&1 &
+  notif_status_pid=$!
+  notif_event_pipe="$wg_data/.notif-events.$$"
+  notif_inotify_pid=""
 
   while [ "$(get_notification_enabled)" = "1" ]; do
     if [ ! -d "$notif_req_dir" ]; then
-      sync_status_notification
       sleep 2
       continue
     fi
-    [ -f "$notif_req_file" ] && handle_notif_action
+    [ -f "$notif_req_file" ] && handle_notif_action </dev/null
 
-    # Use `inotifyd -` (stdout pipe, no execve of hook scripts under /data/adb) for 0% CPU & <5ms response
-    if "$busybox" --list 2>/dev/null | grep -qx inotifyd; then
-      "$busybox" inotifyd - "${notif_req_dir}:cny" 2>/dev/null | while IFS= read -r _inotify_ev; do
-        [ -f "$notif_req_file" ] && handle_notif_action
+    # Read events in this shell so shutdown can reap inotifyd and the poller.
+    # No hook scripts need to be executed from /data/adb.
+    if "$busybox" --list 2>/dev/null | grep -qx inotifyd &&
+        { [ -p "$notif_event_pipe" ] || mkfifo "$notif_event_pipe"; }; then
+      "$busybox" inotifyd - "${notif_req_dir}:cny" > "$notif_event_pipe" 2>/dev/null &
+      notif_inotify_pid=$!
+      while IFS= read -r _inotify_ev; do
+        # pm/am pass stdin through Binder. Keep the watcher's private FIFO in
+        # this shell; system services must not inherit it or consume its events.
+        [ -f "$notif_req_file" ] && handle_notif_action </dev/null
         [ "$(get_notification_enabled)" = "1" ] || break
-      done
+      done < "$notif_event_pipe"
+      kill "$notif_inotify_pid" 2>/dev/null || true
+      wait "$notif_inotify_pid" 2>/dev/null || true
+      notif_inotify_pid=""
       sleep 0.5
     else
       sleep 0.4
@@ -3786,7 +4083,10 @@ notif_watch() {
   done
 }
 
-load_status_strings
+case "${1:-}" in
+  endpoint-route-lock-holder|tunnel-operation|notif-status-watch|resolve-endpoint) ;;
+  *) load_status_strings ;;
+esac
 case "$1" in
   mount)
     case "$2" in
@@ -3796,6 +4096,9 @@ case "$1" in
       supported) if command_mount_supported; then echo 1; else echo 0; fi ;;
       *) echo "$msg_usage_mount" >&2; exit 1 ;;
     esac
+    ;;
+  resolve-endpoint)
+    resolve_host "$2"
     ;;
   endpoint-route-lock-holder)
     endpoint_routes_lock_holder "$2" "$3" "$4" "$5" "$6" "$7" "$8"
@@ -3896,6 +4199,12 @@ case "$1" in
   cleanup-route-locks)
     cleanup_boot_endpoint_routes_locks
     ;;
+  recover-dns)
+    if [ -f "$private_dns_backup" ] || [ -f "$underlay_dns_state_file" ] ||
+        [ -f "$wg_data/dns.active" ] || [ -f "$wg_data/.dns-pending" ]; then
+      tunnel_operation recover-dns
+    fi
+    ;;
   reresolve-log)
     tail -50 "$reresolve_log" 2>/dev/null || echo "$msg_no_reresolve_log"
     ;;
@@ -3928,6 +4237,9 @@ case "$1" in
     ;;
   notif-watch)
     notif_watch
+    ;;
+  notif-status-watch)
+    notif_status_watch "$2"
     ;;
   list-wifi)
     list_saved_wifi_ssids

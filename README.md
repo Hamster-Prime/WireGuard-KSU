@@ -118,6 +118,26 @@ When mounting is off, use full paths in the terminal:
 
 The module always calls its tools from `/data/adb/wireguard/` and does not depend on the system command path.
 
+### Status notification and network changes
+
+The notification checks network and interface state independently. “Network” shows
+the underlay network detected by Android, and “Connected” means the tunnel interface
+is up. Check access to a resource routed through the tunnel to verify forwarding.
+
+After switching Wi-Fi/mobile data, run these commands in a root shell:
+
+```sh
+/data/adb/wireguard/wgksu net-info          # Transport, SSID and SIM information
+/data/adb/wireguard/wg show wg0 transfer   # Cumulative received/sent bytes per peer
+```
+
+Replace `wg0` with your interface. Compare `transfer` before and after accessing a
+resource through the tunnel; successful access and increasing received bytes help
+confirm recovery. To check the pinned route for a peer whose current IPv4 endpoint
+is `198.51.100.10:51820`, for example, inspect the `dev` in
+`ip -4 route show table main 198.51.100.10/32`. `/data/adb/wireguard/wgksu notification sync`
+only reads state and refreshes the notification.
+
 ### Logs
 
 The WebUI **Runtime Log** shows a shared log for all interfaces, including boot startup, route maintenance, warnings, and errors. `wg0 up` indicates a successful interface start, not an error. When there are no entries, the UI shows **No log entries**.
@@ -151,6 +171,16 @@ Multiple configuration files are supported (`wg0.conf`, `wg1.conf`, and so on); 
 
 Common WireGuard fields used by `wg setconf`, along with `Address`, `DNS`, and `MTU`, are supported.
 The module does not run wg-quick `PreUp`, `PostUp`, `PreDown`, or `PostDown` hooks, and does not implement the `Table` or `SaveConfig` options. Do not rely on these options for additional network setup.
+
+### Global DNS
+
+With `[Interface] DNS =`, every physical Internet network receives the complete configured resolver list in order. IPv4-only DNS blocks IPv6 DNS transport, IPv6-only DNS blocks IPv4 DNS transport, and a dual-stack list permits both. This restricts resolver addresses, not AAAA answers. If several tunnels run, the first configuration by filename with DNS owns the global policy; lists from different tunnels are never mixed.
+
+Only configured DNS destinations on the owning WireGuard interface may use TCP/UDP 53. NAT redirects other destinations to the first configured server of that family. Kernels without that NAT table use guarded `direct` mode: Android queries the configured servers directly; other destinations are rejected. Host routes select the tunnel source address. Each DNS family requires a tunnel `Address` and reachability through the peer's `AllowedIPs`. DNS must not overlap a physical Endpoint address, and WireGuard endpoints cannot use the guarded UDP ports (53, 853, 5353, 5355).
+
+Android Private DNS is temporarily disabled; TCP/UDP 853, mDNS 5353 and LLMNR 5355 are blocked. Stopping the last DNS owner restores carrier resolvers, search domains and Private DNS. Required route, firewall or resolver failures abort startup. Table updates are atomic, and repairs check rule contents and OUTPUT priority without rebuilding healthy chains.
+
+Applications implementing HTTPS DNS (DoH, commonly on 443) must have their own “Secure DNS” disabled; ordinary DNS port rules cannot identify that traffic. Initial domain Endpoint resolution necessarily uses the physical network before the tunnel exists; use IP endpoints to avoid bootstrap DNS. Endpoint lookups have a five-second deadline, native WireGuard retry loops are disabled, and lifecycle transactions log elapsed seconds. Actual connection time depends on the device and network. Leaving `DNS =` unset leaves global DNS unmanaged.
 
 ### Endpoint route pinning
 

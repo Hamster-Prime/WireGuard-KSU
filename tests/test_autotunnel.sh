@@ -189,6 +189,13 @@ cat > "$test_bin/dumpsys" <<'EOF'
 #!/bin/sh
 case "$1" in
   connectivity)
+    if [ -f "$WGKSU_TEST_STATE/snapshot.trace" ]; then
+      printf '%s\n' "$*" >> "$WGKSU_TEST_STATE/snapshot.trace"
+      if [ "$(wc -l < "$WGKSU_TEST_STATE/snapshot.trace")" -gt 1 ]; then
+        cat "$WGKSU_TEST_STATE/dumpsys.connectivity.next"
+        exit 0
+      fi
+    fi
     if [ -f "$WGKSU_TEST_STATE/dumpsys.connectivity" ]; then
       cat "$WGKSU_TEST_STATE/dumpsys.connectivity"
     elif [ "${WGKSU_TEST_TRANSPORT:-}" = "wifi" ]; then
@@ -400,10 +407,17 @@ Active default network: 101
   NetworkAgentInfo{network{103}  handle{445787328525}  ni{MOBILE[LTE] CONNECTED extra: ims} created=2026-11-27T05:41:02.630Z  lp{{InterfaceName: rmnet2 LinkAddresses: [ 240e:524:4e68:635d::1/64 ] Routes: [ ::/0 -> :: rmnet2 mtu 1432 ]}}  nc{[ Transports: CELLULAR Capabilities: IMS&NOT_METERED&TRUSTED&NOT_VPN&VALIDATED Specifier: <TelephonyNetworkSpecifier [mSubId = 7]> SubscriptionIds: {7}]}}
 EOF
 
-# 7a. Android 17 net-info must recognize network{101} + ni{MOBILE[LTE] CONNECTED} + mSubId=7 (SIM 2)!
-a17_net=$(run_wgksu net-info)
-echo "$a17_net" | grep -qx 'TRANSPORT=mobile' || fail "Android 17 failed to detect mobile transport: $a17_net"
-echo "$a17_net" | grep -qx 'SIM_SLOT=sim2' || fail "Android 17 failed to detect SIM 2 from mSubId=7: $a17_net"
+# 7a. Read Android 17's mobile transport and SIM from the same snapshot. The
+# next connectivity dump would already have switched SIM, even in this net-info.
+: > "$test_state/snapshot.trace"
+sed 's/mSubId = 7/mSubId = 4/g; s/SubscriptionIds: {7}/SubscriptionIds: {4}/g' \
+  "$test_state/dumpsys.connectivity" > "$test_state/dumpsys.connectivity.next"
+snapshot_net=$(run_wgksu net-info)
+echo "$snapshot_net" | grep -qx 'TRANSPORT=mobile' || fail "snapshot lost mobile transport: $snapshot_net"
+echo "$snapshot_net" | grep -qx 'SIM_SLOT=sim2' || fail "net-info mixed different connectivity samples: $snapshot_net"
+[ "$(wc -l < "$test_state/snapshot.trace")" -eq 1 ] || fail "net-info repeated connectivity IPC"
+grep -qx 'connectivity --short' "$test_state/snapshot.trace" || fail "network sample did not use the short dump"
+rm -f "$test_state/snapshot.trace" "$test_state/dumpsys.connectivity.next"
 
 # 7b. Even with IMS rmnet16 listed FIRST in table all AND Android 17 rule pref 31000 (no 22000), wg0 pins to rmnet1 (NOT rmnet16)!
 printf 'rmnet1\n' > "$test_state/default_table.4"

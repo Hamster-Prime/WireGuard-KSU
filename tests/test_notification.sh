@@ -1,6 +1,8 @@
 #!/bin/sh
 
 set -eu
+WGKSU_TEST_LOCALE=zh-CN
+export WGKSU_TEST_LOCALE
 
 repo_dir=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 test_tmp=$(mktemp -d)
@@ -10,8 +12,18 @@ test_bin="$test_tmp/bin"
 test_state="$test_tmp/state"
 test_notif_dir="$test_tmp/app_files"
 test_wgksu="$test_tmp/wgksu"
+notif_daemon_pid=""
+notif_poll_pid=""
 
 cleanup() {
+  if [ -f "$test_state/inotify.pid" ]; then
+    kill "$(cat "$test_state/inotify.pid")" 2>/dev/null || true
+  fi
+  [ -z "$notif_poll_pid" ] || kill "$notif_poll_pid" 2>/dev/null || true
+  if [ -n "$notif_daemon_pid" ]; then
+    kill "$notif_daemon_pid" 2>/dev/null || true
+    wait "$notif_daemon_pid" 2>/dev/null || true
+  fi
   rm -rf "$test_tmp"
 }
 trap cleanup 0 1 2 15
@@ -56,6 +68,12 @@ family=4
 case "${1:-}" in
   -4) family=4; shift ;;
   -6) family=6; shift ;;
+  -o)
+    [ "${2:-} ${3:-}" = 'link show' ] || exit 1
+    printf '1: lo: <LOOPBACK,UP> mtu 65536\n'
+    [ ! -f "$state/ifaces/wg0.up" ] || printf '10: wg0: <UP> mtu 1420\n'
+    exit 0
+    ;;
 esac
 obj="${1:-}"; shift || true
 case "$obj" in
@@ -131,7 +149,9 @@ case "$obj" in
     case "$act" in
       show)
         printf '0:\tfrom all lookup local\n'
-        printf '22000:\tfrom all fwmark 0x0/0xffff iif lo lookup wlan0\n'
+        table=wlan0
+        [ "$(cat "$state/transport" 2>/dev/null)" != mobile ] || table=rmnet1
+        printf '22000:\tfrom all fwmark 0x0/0xffff iif lo lookup %s\n' "$table"
         ;;
     esac
     ;;
@@ -144,8 +164,12 @@ state="$WGKSU_TEST_STATE"
 printf 'pm %s\n' "$*" >> "$state/pm.log"
 case "$1" in
   path)
+    if [ "${2:-}" = "--user" ]; then
+      [ "$3" = 0 ] || exit 1
+      shift 2
+    fi
     case "$2" in
-      me.weishu.kernelsu) echo "package:/data/app/me.weishu.kernelsu/base.apk"; exit 0 ;;
+      me.weishu.kernelsu) [ "${WGKSU_TEST_PM_HIDE_MANAGER:-0}" != 1 ] || exit 1; echo "package:/data/app/me.weishu.kernelsu/base.apk"; exit 0 ;;
       com.wireguard.ksu.status) [ -f "$state/companion.installed" ] && echo "package:/data/app/com.wireguard.ksu.status/base.apk" && exit 0; exit 1 ;;
       *) exit 1 ;;
     esac
@@ -160,7 +184,16 @@ EOF
 
 cat > "$test_bin/am" <<'EOF'
 #!/bin/sh
+if [ "${1:-}" = start ]; then
+  printf '%s\t%s\n' "$(readlink /proc/$$/fd/0)" "$*" >> "$WGKSU_TEST_STATE/am-stdin.log"
+fi
 printf 'am %s\n' "$*" >> "$WGKSU_TEST_STATE/am.log"
+if [ "${WGKSU_TEST_CUSTOM_MANAGER:-0}" = 1 ] && [ "${1:-}" = start ]; then
+  case " $* " in
+    *" -n org.hidden.control/.ui.custom.WebUIActivity "*) exit 0 ;;
+    *) echo "SecurityException: Permission Denial: not exported" >&2; exit 0 ;;
+  esac
+fi
 case " $* " in
   *" --activity-new-task "*)
     echo "java.lang.IllegalArgumentException: Unknown option: --activity-new-task" >&2
@@ -194,6 +227,10 @@ EOF
 
 cat > "$test_bin/cmd" <<'EOF'
 #!/bin/sh
+if [ "${WGKSU_TEST_CUSTOM_MANAGER:-0}" = 1 ] && [ "$1" = package ] && [ "$2" = query-activities ]; then
+  printf '    org.hidden.control/.MainActivity\n'
+  exit 0
+fi
 if [ "$1" = "wifi" ] && [ "$2" = "status" ]; then
   printf 'Wifi is enabled\nWifi is connected to "%s"\n' "${WGKSU_TEST_WIFI_SSID:-Coffee_Guest}"
 fi
@@ -203,22 +240,40 @@ cat > "$test_bin/dumpsys" <<'EOF'
 #!/bin/sh
 case "$1" in
   connectivity)
-    printf 'Active default network: 100\n'
-    printf 'NetworkAgentInfo{network{100} ni{[type: WIFI[], state: CONNECTED/CONNECTED]} lastValidated 100 lp{InterfaceName: wlan0} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}\n'
+    printf 'connectivity\n' >> "$WGKSU_TEST_STATE/dumpsys.log"
+    case "$(cat "$WGKSU_TEST_STATE/transport" 2>/dev/null || echo wifi)" in
+      wifi)
+        printf 'Active default network: 100\n'
+        printf 'NetworkAgentInfo{network{100} ni{[type: WIFI[], state: CONNECTED/CONNECTED]} lastValidated 100 lp{InterfaceName: wlan0} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}\n'
+        ;;
+      mobile)
+        printf 'Active default network: 101\n'
+        printf 'NetworkAgentInfo{network{101} ni{MOBILE[LTE] CONNECTED} lp{InterfaceName: rmnet1} nc{[ Transports: CELLULAR Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}\n'
+        ;;
+      none) printf 'Active default network: none\n' ;;
+    esac
     ;;
+  dnsresolver) exec "$(dirname "$0")/render-resolver" ;;
   package)
     if [ "${2:-}" = "me.weishu.kernelsu" ]; then
       printf '  Activity Resolver Table:\n    me.weishu.kernelsu/.ui.custom.WebUIActivity filter 1234\n'
+    elif [ "${WGKSU_TEST_CUSTOM_MANAGER:-0}" = 1 ] && [ "${2:-}" = org.hidden.control ]; then
+      printf '  Activity Resolver Table:\n    org.hidden.control/.ui.custom.WebUIActivity filter 5678\n'
     fi
     ;;
   deviceidle) : ;;
 esac
 EOF
 
-cat > "$test_bin/settings" <<'EOF'
-#!/bin/sh
-printf 'zh-CN\n'
-EOF
+
+
+for bin in iptables ip6tables iptables-restore ip6tables-restore; do
+  cp "$repo_dir/tests/helpers/mock-xtables.py" "$test_bin/$bin"
+done
+
+cp "$repo_dir/tests/helpers/mock-resolver.py" "$test_bin/service"
+cp "$repo_dir/tests/helpers/render-resolver.py" "$test_bin/render-resolver"
+cp "$repo_dir/tests/helpers/mock-settings" "$test_bin/settings"
 
 chmod 755 "$test_bin/"*
 
@@ -233,9 +288,19 @@ run_wgksu() {
     WGKSU_NO_DAEMON=1 \
     WGKSU_NOTIF_DIR="$test_notif_dir" \
     WGKSU_TEST_STATE="$test_state" \
+    WGKSU_TEST_LOCALE=zh-CN \
     WGKSU_TEST_WIFI_SSID="${WGKSU_TEST_WIFI_SSID:-Coffee_Guest}" \
     sh "$test_wgksu" "$@"
 }
+
+cat > "$test_state/dumpsys.dnsresolver" <<'DNS'
+NetId: 100
+  No DNS servers defined
+  Interface names: [wlan0]
+NetId: 101
+  No DNS servers defined
+  Interface names: [rmnet1]
+DNS
 
 cat > "$test_data/wg0.conf" <<'EOF'
 [Interface]
@@ -254,6 +319,14 @@ run_wgksu start wg0 >/dev/null
 grep -q 'pm install -r -g .*wgksu-status.apk' "$test_state/pm.log" || fail "companion APK was not auto-installed"
 grep -q 'pm grant com.wireguard.ksu.status android.permission.POST_NOTIFICATIONS' "$test_state/pm.log" || fail "POST_NOTIFICATIONS not granted"
 grep -q 'com.wireguard.ksu.status.UPDATE.*--es state running.*--es iface wg0.*--es ip4 10.10.10.4.*--es ip6 fd42::2.*--es dns 10.10.10.1' "$test_state/am.log" || fail "missing running notification broadcast: $(cat "$test_state/am.log")"
+
+echo "1b. Companion updates with the same APK length are detected by content"
+install_count=$(grep -c '^pm install' "$test_state/pm.log")
+apk_size=$(wc -c < "$test_module/companion/wgksu-status.apk")
+printf 'Q' | dd of="$test_module/companion/wgksu-status.apk" bs=1 count=1 conv=notrunc 2>/dev/null
+[ "$(wc -c < "$test_module/companion/wgksu-status.apk")" = "$apk_size" ] || fail "APK fixture length changed"
+run_wgksu notification sync
+[ "$(grep -c '^pm install' "$test_state/pm.log")" -gt "$install_count" ] || fail "same-length companion update was skipped"
 
 echo "2. Notification one-tap STOP stops wg0 and updates notification to stopped"
 : > "$test_state/am.log"
@@ -296,6 +369,13 @@ printf 'open-panel\n' > "$test_notif_dir/action.req"
 run_wgksu notif-handle
 grep -q 'am start --user 0 -n me.weishu.kernelsu/.ui.webui.WebUIActivity -d ksu://webui?id=WireGuard-KSU --es id WireGuard-KSU' "$test_state/am.log" || fail "open-panel did not launch KernelSU WebUIActivity: $(cat "$test_state/am.log")"
 
+echo "4a. Failure to enumerate the installed manager must not block a working direct WebUI launch"
+: > "$test_state/am.log"
+printf 'open-panel\n' > "$test_notif_dir/action.req"
+WGKSU_TEST_PM_HIDE_MANAGER=1 run_wgksu notif-handle
+grep -q 'am start --user 0 -n me.weishu.kernelsu/.ui.webui.WebUIActivity' "$test_state/am.log" ||
+  fail "explicit WebUI launch was skipped because package discovery failed"
+
 echo "4b. OPEN-PANEL detects am start Error: (exit 0) and falls back to exact WebUIActivity from dumpsys package"
 : > "$test_state/am.log"
 printf 'open-panel\n' > "$test_notif_dir/action.req"
@@ -315,10 +395,210 @@ printf 'open-panel\n' > "$test_notif_dir/action.req"
 WGKSU_TEST_FAIL_ALL_COMP=1 WGKSU_KSU_PREFS_ROOT="$test_tmp/prefs" run_wgksu notif-handle
 grep -q 'am start --user 0 -a android.intent.action.VIEW -d ksu://webui?id=WireGuard-KSU&token=deadbeef0123456789 -p me.weishu.kernelsu' "$test_state/am.log" || fail "open-panel did not fall back to intent_token deeplink: $(cat "$test_state/am.log")"
 
-echo "5. Disabling notification cancels status bar notification cleanly"
+echo "4d. If all WebUI launches fail, report the failure instead of opening the manager home"
+cat > "$test_bin/monkey" <<'EOF'
+#!/bin/sh
+touch "$WGKSU_TEST_STATE/monkey.called"
+EOF
+chmod +x "$test_bin/monkey"
 : > "$test_state/am.log"
+printf 'open-panel\n' > "$test_notif_dir/action.req"
+WGKSU_TEST_FAIL_ALL_COMP=1 WGKSU_KSU_PREFS_ROOT="$test_tmp/no-manager-link" run_wgksu notif-handle
+[ ! -e "$test_state/monkey.called" ] || fail "manager home launched instead of module WebUI"
+grep -q -- '--es toast .*无法打开控制面板' "$test_state/am.log" || fail "missing actionable WebUI failure"
+echo "4e. Indented query results discover a custom manager with no known package keyword"
+: > "$test_state/am.log"
+: > "$test_state/am-stdin.log"
+printf 'open-panel\n' > "$test_notif_dir/action.req"
+WGKSU_TEST_CUSTOM_MANAGER=1 WGKSU_KSU_PREFS_ROOT="$test_tmp/no-manager-link" run_wgksu notif-handle
+grep -q 'am start --user 0 -n org.hidden.control/.ui.custom.WebUIActivity ' "$test_state/am.log" ||
+  fail "indented query-activities output did not discover the custom manager"
+grep -q '^/dev/null[[:space:]]start --user 0 -n org.hidden.control/.ui.custom.WebUIActivity ' "$test_state/am-stdin.log" ||
+  fail "dynamic manager launch inherited discovery input instead of /dev/null: $(cat "$test_state/am-stdin.log")"
+if grep -q -- '--es toast .*无法打开控制面板' "$test_state/am.log"; then
+  fail "successful custom manager launch was reported as failed"
+fi
+
+echo "5. Status polling refreshes handoffs while the tunnel lock is held, and refreshes stopped/offline state"
+rm -f "$test_data/autotunnel.wg0" "$test_data/manual_pause.wg0"
+run_wgksu start wg0 >/dev/null
+tail -n 1 "$test_state/am.log" | grep -q -- '--es state running.*--es net Wi-Fi' ||
+  fail "expected Wi-Fi notification before handoff"
+
+# Advance only the status poller's three-second cadence. Keep the real CLI,
+# network detection and broadcasts, and hold the tunnel transaction lock so
+# accidental dependencies on route repair/DNS would time out this test.
+status_watch_runner="$test_tmp/test-status-watch"
+cat > "$status_watch_runner" <<'EOF'
+status_watch_tick=0
+# Inspect exactly what was broadcast on this tick before clearing its log.
+expect_update() {
+  if [ "$1" = unchanged ]; then
+    [ ! -s "$WGKSU_TEST_STATE/am.log" ] && return 0
+  elif [ "$(wc -l < "$WGKSU_TEST_STATE/am.log")" -eq 1 ] &&
+      grep -q -- "\.UPDATE .*--es state $1 .*--es net $2" "$WGKSU_TEST_STATE/am.log"; then
+    : > "$WGKSU_TEST_STATE/am.log"
+    return 0
+  fi
+  echo "FAIL: status poll $status_watch_tick expected $*; got: $(cat "$WGKSU_TEST_STATE/am.log")" >&2
+  exit 1
+}
+sleep() {
+  [ "$1" = 3 ] || { command sleep "$@"; return; }
+  status_watch_tick=$((status_watch_tick + 1))
+  case "$status_watch_tick" in
+    1)
+      : > "$WGKSU_TEST_STATE/am.log"
+      printf 'mobile\n' > "$WGKSU_TEST_STATE/transport"
+      ;;
+    2)
+      expect_update running 移动数据
+      : > "$WGKSU_TEST_STATE/dumpsys.log"
+      ;;
+    3)
+      expect_update unchanged
+      [ ! -s "$WGKSU_TEST_STATE/dumpsys.log" ] || { echo 'unchanged tick re-queried ConnectivityService' >&2; exit 1; }
+      sh "$WGKSU_SELF" notification sync
+      expect_update running 移动数据
+      ;;
+    4)
+      expect_update unchanged
+      rm -f "$WGKSU_TEST_STATE/ifaces/wg0.up" "$WGKSU_TEST_STATE/ifaces/wg0.exists"
+      ;;
+    5)
+      expect_update stopped 移动数据
+      printf 'wifi\n' > "$WGKSU_TEST_STATE/transport"
+      ;;
+    6)
+      expect_update stopped Wi-Fi
+      printf 'none\n' > "$WGKSU_TEST_STATE/transport"
+      : > "$WGKSU_TEST_STATE/dumpsys.log"
+      ;;
+    7|8)
+      expect_update unchanged
+      [ ! -s "$WGKSU_TEST_STATE/dumpsys.log" ] || { echo 'stable netd signature caused early full sampling' >&2; exit 1; }
+      ;;
+    9)
+      # netd can retain the old Wi-Fi rule and route during a disconnect.
+      # The bounded full sample must clear it even without a kernel event.
+      expect_update stopped ' --es blocked'
+      ;;
+    10)
+      expect_update unchanged
+      : > "$WGKSU_TEST_STATE/status-watch-complete"
+      exit 0
+      ;;
+  esac
+}
+EOF
+cat "$test_wgksu" >> "$status_watch_runner"
+exec 8>>"$test_data/tunnel-state.lock.fd"
+flock -n 8 || fail "failed to hold tunnel transaction lock"
+PATH="$test_bin:$PATH" \
+  WGKSU_SELF="$test_wgksu" \
+  WGKSU_NO_DAEMON=1 \
+  WGKSU_NOTIF_DIR="$test_notif_dir" \
+  WGKSU_TEST_STATE="$test_state" \
+  timeout 15 sh "$status_watch_runner" notif-status-watch "$$" ||
+  fail "status polling failed or waited for the tunnel transaction lock"
+[ -f "$test_state/status-watch-complete" ] || fail "status watcher did not complete its polling checks"
+flock -u 8
+exec 8>&-
+
+echo "6. The real notification daemon refreshes while inotify is blocked, then stops polling on disable"
+mv "$test_bin/busybox" "$test_bin/busybox-base"
+cat > "$test_bin/busybox" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+  --list) printf '%s\n' flock sh inotifyd ;;
+  inotifyd)
+    printf '%s\n' "$$" > "$WGKSU_TEST_STATE/inotify.pid"
+    exec sleep 30
+    ;;
+  *) exec "$(dirname "$0")/busybox-base" "$@" ;;
+esac
+EOF
+chmod 755 "$test_bin/busybox"
+start_notification_daemon() {
+  rm -f "$test_state/inotify.pid"
+  : > "$test_state/am.log"
+  PATH="$test_bin:$PATH" \
+    WGKSU_SELF="$test_wgksu" \
+    WGKSU_NO_DAEMON=0 \
+    WGKSU_NOTIF_DIR="$test_notif_dir" \
+    WGKSU_TEST_STATE="$test_state" \
+    WGKSU_TEST_LOCALE=zh-CN \
+    sh "$test_wgksu" notif-watch &
+  notif_daemon_pid=$!
+  wait_tries=0
+  while [ ! -f "$test_state/inotify.pid" ]; do
+    wait_tries=$((wait_tries + 1))
+    [ "$wait_tries" -lt 50 ] || fail "notification daemon did not start the inotify listener"
+    sleep 0.1
+  done
+  notif_inotify_pid=$(cat "$test_state/inotify.pid")
+  [ -p "$test_data/.notif-events.$notif_daemon_pid" ] || fail "missing notification event FIFO"
+  notif_poll_pid=$(ps -eo pid=,ppid=,args= | awk -v parent="$notif_daemon_pid" '
+    $2 == parent && /notif-status-watch/ { print $1; exit }
+  ')
+  [ -n "$notif_poll_pid" ] || fail "notification daemon did not launch an independent status worker"
+}
+
+wait_for_daemon_shutdown() {
+  wait_tries=0
+  while kill -0 "$notif_daemon_pid" 2>/dev/null || kill -0 "$notif_poll_pid" 2>/dev/null ||
+      kill -0 "$notif_inotify_pid" 2>/dev/null; do
+    wait_tries=$((wait_tries + 1))
+    [ "$wait_tries" -lt 50 ] || fail "notification daemon, poller or inotify remained after shutdown"
+    sleep 0.1
+  done
+  [ ! -e "$test_data/.notif-events.$notif_daemon_pid" ] || fail "shutdown left notification event FIFO behind"
+  [ ! -e "$test_data/notifwatch.pid" ] || fail "shutdown left notification daemon PID file behind"
+  notif_poll_pid=""
+  wait "$notif_daemon_pid" 2>/dev/null || true
+  notif_daemon_pid=""
+}
+
+wait_for_notification() {
+  wait_tries=0
+  while ! grep -q -- "$1" "$test_state/am.log"; do
+    wait_tries=$((wait_tries + 1))
+    [ "$wait_tries" -lt 50 ] || fail "timed out waiting for notification: $1"
+    sleep 0.1
+  done
+}
+printf 'wifi\n' > "$test_state/transport"
+start_notification_daemon
+wait_for_notification '--es state stopped.*--es net Wi-Fi'
+
+echo "6a. A real daemon open-panel event isolates Android commands from its event FIFO"
+: > "$test_state/am-stdin.log"
+kill -0 "$notif_inotify_pid" 2>/dev/null || fail "inotify listener is not blocked"
+printf 'open-panel\n' > "$test_notif_dir/action.req"
+printf 'c %s action.req\n' "$test_notif_dir" > "$test_data/.notif-events.$notif_daemon_pid"
+wait_for_notification 'am start --user 0 -n me.weishu.kernelsu/.ui.webui.WebUIActivity '
+grep -q '^/dev/null[[:space:]]start --user 0 -n me.weishu.kernelsu/.ui.webui.WebUIActivity ' "$test_state/am-stdin.log" ||
+  fail "daemon panel launch inherited its event FIFO instead of /dev/null: $(cat "$test_state/am-stdin.log")"
+[ ! -f "$test_notif_dir/action.req" ] || fail "daemon did not consume the panel action"
+kill -0 "$notif_inotify_pid" 2>/dev/null || fail "daemon panel action interrupted inotify"
+
+: > "$test_state/am.log"
+printf 'mobile\n' > "$test_state/transport"
+wait_for_notification '--es state stopped.*--es net 移动数据'
+
 run_wgksu notification disable
 [ "$(run_wgksu notification status)" = "0" ] || fail "notification status should be 0"
 grep -q 'com.wireguard.ksu.status.CANCEL' "$test_state/am.log" || fail "disabling notification did not broadcast CANCEL"
+: > "$test_state/am.log"
+printf 'wifi\n' > "$test_state/transport"
+wait_for_daemon_shutdown
+[ ! -s "$test_state/am.log" ] || fail "disabled status worker sent another notification"
+
+echo "7. SIGTERM also reaps both notification workers and removes the FIFO"
+printf 'NOTIFICATION_ENABLED=1\n' > "$test_data/notification"
+start_notification_daemon
+wait_for_notification '--es state stopped.*--es net Wi-Fi'
+kill -TERM "$notif_daemon_pid"
+wait_for_daemon_shutdown
 
 echo "all native status notification tests passed"

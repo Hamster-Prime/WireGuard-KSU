@@ -73,69 +73,9 @@ underlay_default_ready() {
   '
 }
 
-resolve_host4() {
-  host="$1"
-  addr=$(getent hosts "$host" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+){3}$/) { print $i; exit } }')
-  [ -n "$addr" ] && echo "$addr" && return
-  addr=$(ping -c1 -W1 "$host" 2>/dev/null | grep -oE '\([0-9]+(\.[0-9]+){3}\)' | head -1 | tr -d '()')
-  [ -n "$addr" ] && echo "$addr" && return
-  addr=$($busybox nslookup "$host" 2>/dev/null | awk '
-    /^Name:/ || /^Non-authoritative answer:/ { answer = 1; next }
-    answer {
-      for (i = 1; i <= NF; i++) {
-        v = $i
-        sub(/#.*/, "", v)
-        if (v ~ /^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$/) {
-          print v
-          exit
-        }
-      }
-    }
-  ')
-  is_ipv4 "$addr" && echo "$addr"
-}
-
-resolve_host6() {
-  host="$1"
-  addr=$(getent hosts "$host" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*$/) { print $i; exit } }')
-  is_ipv6 "$addr" && echo "$addr" && return
-  if command -v ping6 >/dev/null 2>&1; then
-    addr=$(ping6 -c1 -W1 "$host" 2>/dev/null | grep -oE '([0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f:]+' | head -1)
-    is_ipv6 "$addr" && echo "$addr" && return
-  fi
-  if command -v ping >/dev/null 2>&1; then
-    addr=$(ping -6 -c1 -W1 "$host" 2>/dev/null | grep -oE '([0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f:]+' | head -1)
-    is_ipv6 "$addr" && echo "$addr" && return
-  fi
-  addr=$($busybox nslookup "$host" 2>/dev/null | awk '
-    /^Name:/ || /^Non-authoritative answer:/ { answer = 1; next }
-    answer {
-      for (i = 1; i <= NF; i++) {
-        v = $i
-        sub(/#.*/, "", v)
-        gsub(/^\[/, "", v)
-        gsub(/\]$/, "", v)
-        if (v ~ /^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*$/ && v ~ /:/) {
-          print v
-          exit
-        }
-      }
-    }
-  ')
-  is_ipv6 "$addr" && echo "$addr"
-}
-
+# Use the same bounded Android resolver path as manual start/re-resolve.
 resolve_host() {
-  host="$1"
-  if ! underlay_default_ready 4 && underlay_default_ready 6; then
-    addr=$(resolve_host6 "$host")
-    [ -n "$addr" ] && echo "$addr" && return
-    resolve_host4 "$host"
-    return
-  fi
-  addr=$(resolve_host4 "$host")
-  [ -n "$addr" ] && echo "$addr" && return
-  resolve_host6 "$host"
+  "$WGKSU" resolve-endpoint "$1"
 }
 
 boot_network_ready() {
@@ -215,6 +155,8 @@ start_iface_when_ready() {
 
   # No lock owner can survive a reboot. Remove locks from older versions or
   # dead owners before starting any interface workers for this boot.
+  # Private DNS preferences persist across reboot, but netIds do not.
+  "$WGKSU" recover-dns >> "$log_file" 2>&1
   "$WGKSU" cleanup-route-locks >> "$log_file" 2>&1
 
   # start interfaces with autostart enabled (per-interface)

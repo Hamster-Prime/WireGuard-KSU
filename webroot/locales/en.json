@@ -53,7 +53,7 @@
   "ipv4Label": "IPv4",
   "ipv6Label": "IPv6",
   "tunnelDnsLabel": "Tunnel DNS",
-  "dnsRedirectActive": "Redirected",
+  "dnsRedirectActive": "Enforced",
   "dnsRedirectPartial": "Incomplete",
   "dnsV6Blocked": "IPv6 leak blocked",
   "diagDnsRedirect": "Global DNS Redirect",
