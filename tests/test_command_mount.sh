@@ -62,6 +62,10 @@ install_module_fixture() {
   esac
   mkdir -p "$stage"
   cp "$test_tmp/wg" "$stage/wg"
+  cp "$test_tmp/wg" "$stage/wgksu-ra"
+  cp "$test_tmp/wg" "$stage/wgksu-policy"
+  mkdir -p "$stage/scripts"
+  cp "$repo_dir/scripts/tether6-check.sh" "$stage/scripts/"
   cp "$test_tmp/wgksu" "$stage/wgksu"
   cp -R "$repo_dir/translations" "$stage/"
   cp "$repo_dir/wg0.conf.example" "$stage/wg0.conf.example"
@@ -83,6 +87,10 @@ install_module_fixture fresh
 [ "$(cat "$test_data/mount_enabled")" = 0 ] || fail "default setting is not disabled"
 [ "$(cat "$test_data/root_framework")" = magisk ] || fail "framework was not recorded"
 [ -x "$stage/system/bin/wg" ] || fail "optional mounted command is missing"
+[ -x "$test_data/wgksu-ra" ] || fail "RA helper not installed"
+[ ! -e "$stage/system/bin/wgksu-ra" ] || fail "RA helper should be private"
+[ -x "$test_data/wgksu-policy" ] || fail "policy helper not installed"
+[ ! -e "$stage/system/bin/wgksu-policy" ] || fail "policy helper should be private"
 grep -q 'Installation complete' "$test_tmp/install-ui.log" ||
   fail "English installer messages were not loaded"
 

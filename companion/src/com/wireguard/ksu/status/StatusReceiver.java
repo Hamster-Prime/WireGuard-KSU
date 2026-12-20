@@ -27,7 +27,11 @@ public final class StatusReceiver extends BroadcastReceiver {
             String toast = intent.getStringExtra("toast");
 
             StatusNotifier.saveState(context, state, iface, ip4, ip6, mtu, dns, net, blocked);
-            StatusNotifier.post(context, state, iface, ip4, ip6, mtu, dns, net, blocked);
+            boolean posted = StatusNotifier.post(context, state, iface, ip4, ip6, mtu, dns, net, blocked);
+
+            // am's default result=0 is also returned when this receiver
+            // never ran. ACK only after the notification post returned.
+            if (posted && isOrderedBroadcast()) setResultCode(7135);
 
             if (!TextUtils.isEmpty(toast)) {
                 Toast.makeText(context.getApplicationContext(), toast, Toast.LENGTH_LONG).show();

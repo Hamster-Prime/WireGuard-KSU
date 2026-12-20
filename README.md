@@ -124,6 +124,10 @@ The notification checks network and interface state independently. “Network”
 the underlay network detected by Android, and “Connected” means the tunnel interface
 is up. Check access to a resource routed through the tunnel to verify forwarding.
 
+With module and Android notifications enabled, the status notification returns
+after the primary user's first unlock following a reboot. An unchanged tunnel
+does not need to be restarted.
+
 After switching Wi-Fi/mobile data, run these commands in a root shell:
 
 ```sh
@@ -181,6 +185,14 @@ Only configured DNS destinations on the owning WireGuard interface may use TCP/U
 Android Private DNS is temporarily disabled; TCP/UDP 853, mDNS 5353 and LLMNR 5355 are blocked. Stopping the last DNS owner restores carrier resolvers, search domains and Private DNS. Required route, firewall or resolver failures abort startup. Table updates are atomic, and repairs check rule contents and OUTPUT priority without rebuilding healthy chains.
 
 Applications implementing HTTPS DNS (DoH, commonly on 443) must have their own “Secure DNS” disabled; ordinary DNS port rules cannot identify that traffic. Initial domain Endpoint resolution necessarily uses the physical network before the tunnel exists; use IP endpoints to avoid bootstrap DNS. Endpoint lookups have a five-second deadline, native WireGuard retry loops are disabled, and lifecycle transactions log elapsed seconds. Actual connection time depends on the device and network. Leaving `DNS =` unset leaves global DNS unmanaged.
+
+### Wi-Fi hotspot and USB tethering
+
+Once the module detects an active tether while a tunnel is up, Wi-Fi hotspot and USB clients can use **IPv4 only**. Forwarded IPv6 packets are blocked in both directions on those downstreams, including traffic that Android would otherwise send to the physical uplink. This does not disable IPv6 on the phone. A client may still get an IPv6 address or an AAAA record; neither implies IPv6 Internet access.
+
+Use `AllowedIPs = 0.0.0.0/0` for a full IPv4 tunnel. Clients can obtain IP and DNS automatically. Configure an IPv4 DNS server reachable over WireGuard for redirected IPv4 DNS. No server changes, prefix plan, NAT66 or proxy are required. New tethering interfaces are normally detected within about 30 seconds.
+
+After the **last** managed tunnel stops, keep tethering enabled: new connections should use Android’s normal uplink, including native IPv6 if available. Existing tunnel connections need not survive the change of public IP. To check, run `curl -4 --max-time 10 https://api64.ipify.org` on the client before and after stopping; with the tunnel active, its `curl -6` counterpart should fail. Hardware/eBPF tethering acceleration on some ROMs can bypass software filtering; disable it and retest if traffic still bypasses policy.
 
 ### Endpoint route pinning
 

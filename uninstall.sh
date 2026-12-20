@@ -23,6 +23,9 @@ if command -v pm >/dev/null 2>&1; then
 fi
 
 # stop all interfaces cleanly (including endpoint routes and IPv4/IPv6 policy rules)
+# Revoke private relay leases even if the manager itself is missing. The
+# workers watch these files and close their nonpersistent TUN on removal.
+rm -f /data/adb/wireguard/.tether6proxy/*.lease
 if [ -f /data/adb/wireguard/wgksu ]; then
   WGKSU_NO_DAEMON=1 WGKSU_NO_NOTIF=1 sh /data/adb/wireguard/wgksu stop >/dev/null 2>&1
 fi
@@ -40,6 +43,15 @@ ip -6 rule del from all lookup main pref 1 2>/dev/null
 # Also release a saved DNS policy if configs were deleted before uninstall.
 if [ -f /data/adb/wireguard/wgksu ]; then
   sh /data/adb/wireguard/wgksu recover-dns >/dev/null 2>&1
+  sh /data/adb/wireguard/wgksu recover-tether >/dev/null 2>&1
+fi
+# Recover the preference even if the installed script was removed.
+offload_backup=/data/adb/wireguard/tether_offload.backup
+if [ -f "$offload_backup" ] && [ "$(settings get global tether_offload_disabled 2>/dev/null)" = 1 ]; then
+  case "$(cat "$offload_backup")" in
+    null) settings delete global tether_offload_disabled >/dev/null && rm -f "$offload_backup" ;;
+    0) settings put global tether_offload_disabled 0 >/dev/null && rm -f "$offload_backup" ;;
+  esac
 fi
 # Private DNS is a persistent Android preference (even if the daemon is gone).
 pd_backup=/data/adb/wireguard/private_dns.backup
@@ -53,6 +65,12 @@ fi
 # clean up any leftover global DNS redirect rules
 for ipt in iptables ip6tables; do
   command -v "$ipt" >/dev/null 2>&1 || continue
+  for spec in filter:FORWARD:WGKSU_TETHER_FWD nat:PREROUTING:WGKSU_TETHER_PRE nat:POSTROUTING:WGKSU_TETHER_POST; do
+    table=${spec%%:*}; pair=${spec#*:}; hook=${pair%:*}; chain=${pair#*:}
+    n=0; while [ "$n" -lt 16 ] && "$ipt" -w -t "$table" -D "$hook" -j "$chain" 2>/dev/null; do n=$((n + 1)); done
+    "$ipt" -w -t "$table" -F "$chain" 2>/dev/null || true
+    "$ipt" -w -t "$table" -X "$chain" 2>/dev/null || true
+  done
   n=0; while [ "$n" -lt 16 ] && "$ipt" -w -t nat -D OUTPUT -j WGKSU_DNS 2>/dev/null; do n=$((n + 1)); done
   n=0; while [ "$n" -lt 16 ] && "$ipt" -w -t nat -D POSTROUTING -j WGKSU_DNS_POST 2>/dev/null; do n=$((n + 1)); done
   "$ipt" -w -t nat -F WGKSU_DNS 2>/dev/null || true
@@ -66,10 +84,36 @@ for ipt in iptables ip6tables; do
   "$ipt" -w -t mangle -F WGKSU_MSS 2>/dev/null || true
   "$ipt" -w -t mangle -X WGKSU_MSS 2>/dev/null || true
 done
+nft_mark=/data/adb/wireguard/tether.nft6
+if [ -f "$nft_mark" ] && command -v nft >/dev/null 2>&1; then
+  nft_tables=$(nft list tables ip6 2>/dev/null) && {
+    if ! printf '%s\n' "$nft_tables" | grep -Fxq 'table ip6 wgksu_tether6' ||
+        nft delete table ip6 wgksu_tether6; then rm -f "$nft_mark"; fi
+  }
+fi
+tether_journal=/data/adb/wireguard/tether.rules
+if [ -f "$tether_journal" ]; then
+  while read -r family prefix table; do
+    case "$family:$prefix" in 4:*|6:*) ;; *) continue ;; esac
+    case "${table:-}" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$table" -gt 255 ] && [ -x /data/adb/wireguard/wgksu-policy ]; then
+          /data/adb/wireguard/wgksu-policy policy "-$family" rule del pref 0 to "$prefix" lookup "$table" 2>/dev/null || true
+          continue
+        fi ;;
+    esac
+    ip "-$family" rule del pref 0 to "$prefix" lookup "${table:-97}" 2>/dev/null || true
+  done < "$tether_journal"
+fi
+rm -f /data/adb/wireguard/tether.active "$tether_journal" "$tether_journal.tmp" /data/adb/wireguard/tether.[46].filter /data/adb/wireguard/tether.[46].nat
+rm -f /data/adb/wireguard/tether6-auto.*
 rm -f /data/adb/wireguard/.dns-pending /data/adb/wireguard/dns.active /data/adb/wireguard/dns.* /data/adb/wireguard/mtu.* /data/adb/wireguard/manual_pause.*
 
 # remove fallback binaries (keep configs)
 rm -f /data/adb/wireguard/wg
 rm -f /data/adb/wireguard/wgksu
+rm -f /data/adb/wireguard/wgksu-ra
+rm -f /data/adb/wireguard/wgksu-proxy /data/adb/wireguard/wgksu-policy /data/adb/wireguard/tether-l3-plan.sh /data/adb/wireguard/tether-check.sh
 rm -f /data/adb/wireguard/wgksu-status.apk /data/adb/wireguard/.notif-hook.sh /data/adb/wireguard/.companion_ver
 rm -f /data/adb/wireguard/.notification_state /data/adb/wireguard/.notification_state.tmp.* /data/adb/wireguard/.notif-events.*

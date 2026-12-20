@@ -87,7 +87,7 @@ public final class StatusNotifier {
         }
     }
 
-    public static void post(Context ctx, String state, String iface, String ip4, String ip6,
+    public static boolean post(Context ctx, String state, String iface, String ip4, String ip6,
                             String mtu, String dns, String net, String blocked) {
         try {
             File dir = ctx.getFilesDir();
@@ -95,7 +95,7 @@ public final class StatusNotifier {
         } catch (Throwable ignored) {
         }
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
+        if (nm == null) return false;
 
         String lang = Locale.getDefault().getLanguage();
         boolean isZh = "zh".equalsIgnoreCase(lang);
@@ -249,6 +249,7 @@ public final class StatusNotifier {
         builder.addAction(new Notification.Action.Builder(null, panelLabel, panelPi).build());
 
         nm.notify(NOTIF_ID, builder.build());
+        return true;
     }
 
     private static void ensureChannel(NotificationManager nm, boolean isZh, boolean isRu) {

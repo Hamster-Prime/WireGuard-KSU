@@ -3,4 +3,8 @@ dist/
 *.idsig
 companion/wgksu-status.jks
 wg
+/wgksu-ra
+/wgksu-policy
+/wgksu-proxy
+/third-party-notices.txt
 __pycache__/

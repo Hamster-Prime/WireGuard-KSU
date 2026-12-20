@@ -156,8 +156,11 @@ start_iface_when_ready() {
   # No lock owner can survive a reboot. Remove locks from older versions or
   # dead owners before starting any interface workers for this boot.
   # Private DNS preferences persist across reboot, but netIds do not.
-  "$WGKSU" recover-dns >> "$log_file" 2>&1
-  "$WGKSU" cleanup-route-locks >> "$log_file" 2>&1
+  {
+    "$WGKSU" recover-dns
+    "$WGKSU" recover-tether
+    "$WGKSU" cleanup-route-locks
+  } >> "$log_file" 2>&1
 
   # start interfaces with autostart enabled (per-interface)
   started=0
@@ -184,8 +187,11 @@ start_iface_when_ready() {
 
   # Start auto-tunnel watcher daemon & status bar notification watcher
   "$WGKSU" auto-tunnel-watch >/dev/null 2>&1 &
+  # Android drops posted notifications on reboot. The watcher will replay
+  # the state after user 0 unlocks; discard old cache even on ROMs hiding
+  # boot_id. Do not race a second asynchronous publication against it.
+  rm -f "$wg_data/.notification_state"
   "$WGKSU" notif-ensure >/dev/null 2>&1
-  "$WGKSU" notification sync >/dev/null 2>&1 &
 
   [ "$started" = "0" ] && { "$WGKSU" status >/dev/null 2>&1; exit 0; }
 

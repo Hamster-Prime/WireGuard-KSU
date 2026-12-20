@@ -34,6 +34,11 @@ customize.sh
 uninstall.sh
 wgksu
 wg
+wgksu-ra
+wgksu-policy
+scripts/tether6-check.sh
+TETHER6_CN.md
+third-party-notices.txt
 wg0.conf.example
 module.prop
 "
@@ -49,11 +54,18 @@ for required_path in $required_paths; do
   fi
 done
 
+# Catch accidental reintroduction of two separate language runtimes.
+if [ "$(unzip -p "$package_path" wgksu-policy | wc -c)" -gt 131072 ] ||
+    [ "$(unzip -p "$package_path" wgksu-ra | wc -c)" -gt 512 ]; then
+  echo "Oversized private routing helper" >&2; exit 1
+fi
+
 for forbidden_pattern in \
   '^\.git/' \
   '^\.github/' \
   '^tests/' \
-  '^scripts/' \
+  '^scripts/ci/' \
+  '^wgksu-proxy$' \
   '^README\.md$' \
   '^LICENSE$' \
   '^changelog\.md$' \

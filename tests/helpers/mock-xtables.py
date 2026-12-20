@@ -35,6 +35,10 @@ def run(words):
     with (state / "ipt.log").open("a") as log:
         line = f"ipt{family} -t {table} {' '.join(words)}"
         print(line, file=log)
+    # Android xtables may omit libxt_addrtype for both address families.
+    if "addrtype" in words:
+        print("Couldn't load match 'addrtype': No such file or directory", file=sys.stderr)
+        sys.exit(2)
     reject = state / "reject-ipt"
     if reject.exists() and reject.read_text().strip() in line:
         sys.exit(1)
@@ -61,8 +65,7 @@ def run(words):
         return
     if chain not in builtin and chain not in chains:
         sys.exit(1)
-    if op == "-I" and params[:1] == ["1"]:
-        params.pop(0)
+    position = int(params.pop(0)) if op == "-I" and params and params[0].isdigit() else 1
     rule = " ".join([chain, *params])
     if op == "-C":
         sys.exit(0 if rule in rules else 1)
@@ -73,7 +76,11 @@ def run(words):
     elif op == "-F":
         rules[:] = [r for r in rules if not r.startswith(chain + " ")]
     elif op == "-I":
-        rules.insert(0, rule)
+        indexes = [i for i, row in enumerate(rules) if row.startswith(chain + " ")]
+        if not 1 <= position <= len(indexes) + 1:
+            sys.exit(1)
+        index = indexes[position-1] if position <= len(indexes) else (indexes[-1] + 1 if indexes else 0)
+        rules.insert(index, rule)
     elif op == "-A":
         rules.append(rule)
     elif op == "-D":

@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2030,SC2031 # Boot replay fixture isolates PATH from daemon tests.
 
 set -eu
 WGKSU_TEST_LOCALE=zh-CN
@@ -188,6 +189,11 @@ if [ "${1:-}" = start ]; then
   printf '%s\t%s\n' "$(readlink /proc/$$/fd/0)" "$*" >> "$WGKSU_TEST_STATE/am-stdin.log"
 fi
 printf 'am %s\n' "$*" >> "$WGKSU_TEST_STATE/am.log"
+if [ "${1:-}" = broadcast ]; then
+  if [ -f "$WGKSU_TEST_STATE/no-ack" ]; then echo 'Broadcast completed: result=0'
+  else echo 'Broadcast completed: result=7135'; fi
+  exit 0
+fi
 if [ "${WGKSU_TEST_CUSTOM_MANAGER:-0}" = 1 ] && [ "${1:-}" = start ]; then
   case " $* " in
     *" -n org.hidden.control/.ui.custom.WebUIActivity "*) exit 0 ;;
@@ -327,6 +333,57 @@ printf 'Q' | dd of="$test_module/companion/wgksu-status.apk" bs=1 count=1 conv=n
 [ "$(wc -c < "$test_module/companion/wgksu-status.apk")" = "$apk_size" ] || fail "APK fixture length changed"
 run_wgksu notification sync
 [ "$(grep -c '^pm install' "$test_state/pm.log")" -gt "$install_count" ] || fail "same-length companion update was skipped"
+
+echo "1c. Same status across reboot: wait for unlock and retry dropped broadcasts until acknowledged"
+(
+  export WGKSU_TEST_STATE="$test_state" WGKSU_NO_DAEMON=1 WGKSU_NOTIF_DIR="$test_notif_dir"
+  PATH="$test_bin:$PATH"
+  export PATH
+  export busybox="$test_bin/busybox"
+  awk '$0=="case \"$1\" in" {exit} {print}' "$test_wgksu" > "$test_tmp/notif-lib"
+  # shellcheck disable=SC1091
+  . "$test_tmp/notif-lib"
+  # Keep the payload identical throughout this test; exercise actual boot
+  # cache, ordered-broadcast and backoff code with deterministic services.
+  # shellcheck disable=SC2317,SC2329
+  load_status_strings() { export status_locale=zh; }
+  # shellcheck disable=SC2317,SC2329,SC2034
+  detect_network_state() { net_transport=mobile; net_sim_slot=unknown; }
+  # shellcheck disable=SC2317,SC2329
+  primary_iface_name() { echo wg0; }
+  # shellcheck disable=SC2317,SC2329
+  iface_running() { return 1; }
+  # shellcheck disable=SC2317,SC2329
+  get_notif_block_label() { :; }
+  # shellcheck disable=SC2317,SC2329
+  getprop() { [ "$1" != sys.user.0.ce_available ] || echo "$ce"; }
+  ce=true
+  sync_status_notification "" initial
+  notif_state_file="$test_data/.notification_state"
+  sed '1s/.*/previous-boot/' "$notif_state_file" > "$test_tmp/old-state"
+  cp "$test_tmp/old-state" "$notif_state_file"
+  : > "$test_state/am.log"
+  ce=false
+  sync_status_notification "" changed
+  [ ! -s "$test_state/am.log" ] || fail "UPDATE sent before unlock"
+  ce=true
+  : > "$test_state/no-ack"
+  turn=0
+  while [ "$(wc -l < "$test_state/am.log")" -lt 7 ]; do
+    turn=$((turn+1)); [ "$turn" -lt 100 ] || fail "gave up retrying unchanged state"
+    sync_status_notification "" changed
+  done
+  [ "$turn" -gt 7 ] || fail "missing backoff on lost deliveries"
+  cmp -s "$test_tmp/old-state" "$notif_state_file" || fail "cached result=0 as delivered"
+  rm "$test_state/no-ack"
+  while cmp -s "$test_tmp/old-state" "$notif_state_file"; do
+    turn=$((turn+1)); [ "$turn" -lt 130 ] || fail "did not retry after service recovered"
+    sync_status_notification "" changed
+  done
+  [ "$(wc -l < "$test_state/am.log")" = 8 ] || fail "wrong number of actual deliveries"
+  sync_status_notification "" changed
+  [ "$(wc -l < "$test_state/am.log")" = 8 ] || fail "duplicate replay after ACK"
+)
 
 echo "2. Notification one-tap STOP stops wg0 and updates notification to stopped"
 : > "$test_state/am.log"

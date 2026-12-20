@@ -91,7 +91,13 @@ case "$obj" in
         for a in "$@"; do
           case "$a" in dev|scope|global) ;; *) iface="$a"; break ;; esac
         done
-        cat "$state/ifaces/$iface.addr${family}" 2>/dev/null || true
+        if [ -n "$iface" ]; then
+          cat "$state/ifaces/$iface.addr${family}" 2>/dev/null || true
+        else
+          for file in "$state/ifaces/"*.addr"$family"; do
+            [ ! -f "$file" ] || cat "$file"
+          done
+        fi
         ;;
     esac
     ;;
@@ -103,6 +109,10 @@ case "$obj" in
         if [ "${1:-}" = "table" ] && [ "${2:-}" = "wlan0" ]; then
           [ "$family" = "4" ] && printf 'default via 192.168.1.1 dev wlan0\n'
           [ "$family" = "6" ] && printf 'default via fe80::1 dev wlan0\n'
+        elif [ "${1:-} ${2:-} ${3:-}" = "table 97 dev" ]; then
+          cat "$state/local_network.$family.$4" 2>/dev/null || true
+        elif [ "${1:-} ${2:-} ${3:-}" = "table all dev" ]; then
+          cat "$state/all_routes.$family.$4" 2>/dev/null || true
         elif [ "${1:-}" = "table" ] && [ "${2:-}" = "main" ]; then
           shift 2
           [ -f "$mf" ] || exit 0
@@ -133,8 +143,20 @@ case "$obj" in
         cat "$rf"
         printf '22000:\tfrom all fwmark 0x0/0xffff iif lo lookup wlan0\n'
         ;;
-      add) printf '1:\tfrom all lookup main\n' >> "$rf" ;;
-      del) : > "$rf" ;;
+      add|del)
+        case "$*" in
+          'from all lookup main pref 1') row=$(printf '1:\tfrom all lookup main') ;;
+          'pref 0 to '*' lookup 97')
+            row=$(printf '0:\tfrom all to %s lookup local_network' "$4") ;;
+          'pref 0 to '*' lookup '*)
+            row=$(printf '0:\tfrom all to %s lookup %s' "$4" "$6") ;;
+          *) exit 1 ;;
+        esac
+        if [ "$act" = add ]; then printf '%s\n' "$row" >> "$rf"; else
+          grep -Fvx "$row" "$rf" > "$rf.tmp" || true
+          mv "$rf.tmp" "$rf"
+        fi
+        ;;
     esac
     ;;
 esac
@@ -160,6 +182,9 @@ EOF
 
 cat > "$test_bin/dumpsys" <<'EOF'
 #!/bin/sh
+if [ "${1:-}" = tethering ] && [ -f "$WGKSU_TEST_STATE/dumpsys.tethering" ]; then
+  cat "$WGKSU_TEST_STATE/dumpsys.tethering"
+fi
 if [ "${1:-}" = "connectivity" ] && [ -f "$WGKSU_TEST_STATE/dumpsys.connectivity" ]; then
   cat "$WGKSU_TEST_STATE/dumpsys.connectivity"
 fi
@@ -177,6 +202,7 @@ EOF
 cp "$repo_dir/tests/helpers/mock-resolver.py" "$test_bin/service"
 cp "$repo_dir/tests/helpers/render-resolver.py" "$test_bin/render-resolver"
 cp "$repo_dir/tests/helpers/mock-settings" "$test_bin/settings"
+cp "$repo_dir/tests/helpers/mock-nft" "$test_bin/nft"
 
 chmod 755 "$test_bin/"*
 
@@ -210,6 +236,8 @@ EOF
 
 run_wgksu start wg0 >/dev/null
 
+offload_setting="$test_state/settings/global.tether_offload_disabled"
+[ "$(cat "$offload_setting")" = 1 ] || fail "hardware tethering offload still enabled"
 grep -q '^10.10.10.1/32 dev wg0' "$test_state/routes4.main" || fail "missing IPv4 DNS host route via wg0"
 grep -q '^fd42::1/128 dev wg0 metric 50' "$test_state/routes6.main" || fail "missing IPv6 DNS host route via wg0"
 grep -q '^WGKSU_DNS -p udp --dport 53 -j DNAT --to-destination 10.10.10.1$' "$test_state/ipt4.nat" || fail "missing IPv4 UDP DNS DNAT"
@@ -225,12 +253,110 @@ dns_st=$(run_wgksu dns-status)
 echo "$dns_st" | grep -qx 'V4_NAT=1' || fail "dns-status V4_NAT not 1: $dns_st"
 echo "$dns_st" | grep -qx 'V6_MODE=nat' || fail "dns-status V6_MODE not nat: $dns_st"
 
+echo "1a. Late Wi-Fi and USB tethering: bidirectional forwarding, source NAT and gateway DNS"
+cat > "$test_state/dumpsys.tethering" <<'EOF'
+Tether state:
+  wlan1 - TetheredState - lastError = 0
+  rndis0 - TetheredState - lastError = 0
+  wlan2 - LocalHotspotState - lastError = 0
+  usb0 - AvailableState - lastError = 0
+Current upstream interface(s): [wlan0]
+EOF
+for spec in wlan1:43 rndis0:42; do
+  down=${spec%:*}; n=${spec#*:}
+  printf '    inet 192.168.%s.1/24 scope global %s\n' "$n" "$down" > "$test_state/ifaces/$down.addr4"
+  printf '    inet6 fd00:%s::1/64 scope global\n' "$n" > "$test_state/ifaces/$down.addr6"
+  printf '    inet 192.168.%s.2/24 scope global secondary %s\n' "$n" "$down" >> "$test_state/ifaces/$down.addr4"
+  printf '    inet6 fd00:%s::2/64 scope global temporary\n' "$n" >> "$test_state/ifaces/$down.addr6"
+  # With a dev filter, iproute2 can omit the redundant device name.
+  printf '192.168.%s.0/24 scope link\n' "$n" > "$test_state/local_network.4.$down"
+  printf 'fd00:%s::/64 dev %s proto static\nfe80::/64 dev %s\n' "$n" "$down" "$down" > "$test_state/local_network.6.$down"
+done
+# A non-tether interface may have a phone-owned host address inside an
+# overlapping tether prefix. Per-downstream gateway exemptions are not enough.
+printf '    inet 192.168.43.17/32 scope global dummy0\n' > "$test_state/ifaces/dummy0.addr4"
+printf '    inet6 fd00:43::17/128 scope global\n' > "$test_state/ifaces/dummy0.addr6"
+for f in 4 6; do echo 'FORWARD -j DROP' >> "$test_state/ipt$f.filter"; done
+# A pre-existing route policy for the very same downstream is not ours.
+existing_rule=$(printf '0:\tfrom all to 192.168.42.0/24 lookup local_network')
+printf '%s\n' "$existing_rule" >> "$test_state/rules4"
+run_wgksu repair-routes wg0 >/dev/null
+python3 "$repo_dir/tests/helpers/check-dns-packets.py" "$test_state" tether
+for n in 42 43; do
+  # No iif restriction: both decapsulated replies and DNS/DHCP from the
+  # phone's own gateway socket must reach the downstream before main.
+  grep -qx "0:[[:space:]]*from all to 192\.168\.$n\.0/24 lookup local_network" "$test_state/rules4" || fail "missing IPv4 client return path"
+  if grep -q "from all to fd00:$n::/64" "$test_state/rules6"; then fail "installed IPv6 client return path"; fi
+done
+python3 "$repo_dir/tests/helpers/check-dns-packets.py" "$test_state" tether-block6
+if grep -q WGKSU_TETHER "$test_state/ipt6.nat"; then fail "installed IPv6 tether NAT"; fi
+
 echo "2. Stopping wg0 cleanly removes ALL iptables/ip6tables DNS chains and rules"
 run_wgksu stop wg0 >/dev/null
+[ ! -e "$offload_setting" ] || fail "stop did not restore unset offload preference"
+for f in 4 6; do
+  [ "$(cat "$test_state/ipt$f.filter")" = 'FORWARD -j DROP' ] || fail "stop did not restore original IPv$f filter"
+  : > "$test_state/ipt$f.filter"
+done
+[ "$(cat "$test_state/rules4")" = "$existing_rule" ] || fail "deleted Android's return policy or left stale IPv4 rules"
+[ ! -s "$test_state/rules6" ] || fail "left IPv6 return route policy"
+: > "$test_state/rules4"
 [ ! -s "$test_state/ipt4.nat" ] || fail "leftover IPv4 nat rules after stop: $(cat "$test_state/ipt4.nat")"
 [ ! -s "$test_state/ipt6.nat" ] || fail "leftover IPv6 nat rules after stop: $(cat "$test_state/ipt6.nat")"
 [ ! -s "$test_state/ipt4.filter" ] || fail "leftover IPv4 filter rules after stop"
 [ ! -s "$test_state/ipt6.filter" ] || fail "leftover IPv6 filter rules after stop"
+
+echo "2a. No NAT66: block IPv6 forwards even if Android would permit them; keep IPv4"
+# With only a DROP default in the fixture a missing block could appear to pass.
+printf '%s\n' 'FORWARD -j ACCEPT' > "$test_tmp/netd.filter"
+cp "$test_tmp/netd.filter" "$test_state/ipt6.filter"
+: > "$test_state/nft-capable"
+# Old user configuration is preserved, not permission to enable IPv6.
+printf 'fd00:43::/64\n' > "$test_data/tether6.wg0"
+printf 'rndis0 fd00:42::/64\n' > "$test_data/tether6-ra.wg0"
+# Model the previous version's owned nft table and real 32-bit policy id.
+printf 'legacy owned nft table\n' > "$test_state/nft.batch"
+: > "$test_data/tether.nft6"
+printf '6 240e:1::/64 1052\n' > "$test_data/tether.rules"
+printf '0:\tfrom all to 240e:1::/64 lookup 1052\n' > "$test_state/rules6"
+WGKSU_TEST_NO_IP6_NAT=1 run_wgksu start wg0 >/dev/null
+python3 "$repo_dir/tests/helpers/check-dns-packets.py" "$test_state" tether-block6
+grep -Fq 'IPv6 blocked by policy' "$test_data/tether.active" || fail "no explicit IPv4-only status"
+grep -Fq 'WGKSU_TETHER_FWD -i rndis0 -o wg0 -j ACCEPT' "$test_state/ipt4.filter" || fail "IPv6 block broke IPv4"
+grep -Fq 'WGKSU_TETHER_POST -s 192.168.42.1/24 -o wg0 -j MASQUERADE' "$test_state/ipt4.nat" || fail "lost USB IPv4 NAT"
+if grep -q 'to 240e:1::/64' "$test_state/rules6"; then fail "left a stale journalled IPv6 return rule"; fi
+if [ -e "$test_state/nft.batch" ] || [ -e "$test_data/tether.nft6" ] || [ -e "$test_data/tether.ra.owned" ]; then
+  fail "left legacy NAT66 or installed an RA from an obsolete declaration"
+fi
+# Even without a v6 default route, v6 must not leak via netd. The /128 is a DNS host.
+echo '10.10.10.0/24 fd42::1/128' > "$test_state/allowed"
+WGKSU_TEST_NO_IP6_NAT=1 run_wgksu repair-routes wg0 >/dev/null
+python3 "$repo_dir/tests/helpers/check-dns-packets.py" "$test_state" tether-block6
+WGKSU_TEST_NO_IP6_NAT=1 run_wgksu stop wg0 >/dev/null
+cmp -s "$test_tmp/netd.filter" "$test_state/ipt6.filter" || fail "did not restore native Android IPv6 FORWARD"
+[ ! -e "$test_data/tether.active" ] || fail "tether block still marked active after stop"
+[ "$(cat "$test_data/tether6.wg0")" = 'fd00:43::/64' ] || fail "clobbered user declarations"
+rm "$test_data/tether6.wg0" "$test_data/tether6-ra.wg0" "$test_state/nft-capable" "$test_state/allowed"
+: > "$test_state/ipt6.filter"
+
+echo "2b. Without DNS=, the local gateway keeps serving DNS while the tunnel carries forwarded traffic"
+sed -i '/^DNS =/d' "$test_data/wg0.conf"
+echo '10.10.10.0/24' > "$test_state/allowed" # No IPv6 AllowedIPs, not even a full IPv4 route
+run_wgksu start wg0 >/dev/null
+for f in 4 6; do
+  if grep -Eq -- 'DNAT|--dport 53' "$test_state/ipt$f.nat" "$test_state/ipt$f.filter"; then fail "took over DNS without DNS= configured"; fi
+done
+grep -q '^WGKSU_TETHER_FWD -i rndis0 -o wg0 -j ACCEPT' "$test_state/ipt4.filter" || fail "no DNS-free IPv4 forwarding"
+python3 "$repo_dir/tests/helpers/check-dns-packets.py" "$test_state" tether-block6
+grep -q 'from all to 192.168.42.0/24 lookup local_network' "$test_state/rules4" || fail "gateway DNS replies would enter wg0 instead of USB"
+printf 'Tether state:\n  rndis0 - AvailableState - lastError = 0\n' > "$test_state/dumpsys.tethering"
+run_wgksu repair-routes wg0 >/dev/null
+for f in 4 6; do
+  if grep -q local_network "$test_state/rules$f"; then fail "detached downstream still owns return routes"; fi
+  if grep -q WGKSU_TETHER "$test_state/ipt$f.filter" "$test_state/ipt$f.nat"; then fail "detached downstream still owns firewall rules"; fi
+done
+run_wgksu stop wg0 >/dev/null
+rm "$test_state/dumpsys.tethering" "$test_state/allowed"
 
 echo "3. IPv4-only DNS = 10.10.10.1 blocks IPv6 port 53 so Android netd never leaks to ISP IPv6 DNS"
 cat > "$test_data/wg0.conf" <<'EOF'
@@ -252,7 +378,10 @@ dns_st2=$(run_wgksu dns-status)
 echo "$dns_st2" | grep -qx 'V6_MODE=block' || fail "dns-status V6_MODE not block: $dns_st2"
 
 echo "4. Strict Private DNS is temporarily disabled and both DoT/DoQ are blocked"
+# The user changed the originally unset preference while this tunnel was up.
+printf '0\n' > "$offload_setting"
 run_wgksu stop wg0 >/dev/null
+[ "$(cat "$offload_setting")" = 0 ] || fail "overwrote the user's offload preference"
 printf 'hostname\n' > "$test_state/settings/global.private_dns_mode"
 WGKSU_TEST_PDNS=hostname run_wgksu start wg0 >/dev/null
 grep -q -- '-p tcp --dport 853 -j REJECT' "$test_state/ipt4.filter" || fail "strict DoT bypassed policy"

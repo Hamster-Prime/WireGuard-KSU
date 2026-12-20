@@ -382,6 +382,18 @@ if grep -q '^2001:db8::1/128' "$test_state/routes6.main"; then
   fail "IPv6 endpoint route was not removed on wg_down"
 fi
 
+echo "4a. Android main-table uplink default survives a WG full-tunnel round trip"
+native='default via 192.168.1.1 dev wlan0'
+printf '%s\n' "$native" > "$test_state/routes4.main"
+run_wgksu start wg0 >/dev/null
+grep -Fxq "$native" "$test_state/routes4.main" || fail "clobbered native uplink"
+for half in 0.0.0.0/1 128.0.0.0/1; do
+  grep -Fxq "$half dev wg0" "$test_state/routes4.main" || fail "missing WG override for $half"
+done
+run_wgksu stop wg0 >/dev/null
+[ "$(cat "$test_state/routes4.main")" = "$native" ] || fail "did not leave native default intact"
+: > "$test_state/routes4.main"
+
 echo "5. IPv6-only interface adds only IPv6 policy rule and reports IPv6 in KSU description"
 rm -f "$test_data/wg0.conf" "$test_data/wg1.conf"
 cat > "$test_data/wg6.conf" <<'EOF'

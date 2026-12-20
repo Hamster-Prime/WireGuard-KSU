@@ -129,7 +129,17 @@ cp -f "$MODPATH/wgksu" "$MODPATH/system/bin/"
 # fallback: also install to data dir (works without overlay/magic mount)
 cp -f "$MODPATH/wg" "$wg_data/wg"
 cp -f "$MODPATH/wgksu" "$wg_data/wgksu"
+if ! cp -f "$MODPATH/wgksu-ra" "$wg_data/wgksu-ra" || ! chmod 755 "$wg_data/wgksu-ra"; then
+  abort "! Cannot install wgksu-ra"
+fi
+if ! cp -f "$MODPATH/wgksu-policy" "$wg_data/wgksu-policy" || ! chmod 755 "$wg_data/wgksu-policy" ||
+    ! cp -f "$MODPATH/scripts/tether6-check.sh" "$wg_data/tether-check.sh"; then
+  abort "! Cannot install IPv6 routing helpers"
+fi
 chmod 755 "$wg_data/wg" "$wg_data/wgksu"
+# Never leave an old transport worker serving traffic after an L3 upgrade.
+# Revocation closes its nonpersistent TUN; reconciliation cleans owned rules.
+rm -f "$wg_data/wgksu-proxy" "$wg_data"/.tether6proxy/*.lease "$wg_data/tether-l3-plan.sh"
 if [ -f "$MODPATH/companion/wgksu-status.apk" ]; then
   cp -f "$MODPATH/companion/wgksu-status.apk" "$wg_data/wgksu-status.apk"
   chmod 644 "$wg_data/wgksu-status.apk"
@@ -142,7 +152,7 @@ if [ -f "$MODPATH/companion/wgksu-status.apk" ]; then
     fi
   fi
 fi
-rm -f "$MODPATH/wg" "$MODPATH/wgksu" "$MODPATH/wg0.conf.example"
+rm -f "$MODPATH/wg" "$MODPATH/wgksu" "$MODPATH/wgksu-ra" "$MODPATH/wgksu-policy" "$MODPATH/wg0.conf.example"
 
 # permissions
 ui_print "- $install_permissions_setting"
