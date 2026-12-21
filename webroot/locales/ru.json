@@ -222,5 +222,14 @@
   "btnResumeAuto": "Возобновить авто-туннель",
   "btnResumeAutoShort": "Возобновить",
   "btnResumingAuto": "Возобновление...",
-  "autoResumedToast": "Авто-туннель возобновлён"
+  "autoResumedToast": "Авто-туннель возобновлён",
+  "wifiModeAlwaysOn": "Всегда включать",
+  "wifiModeAlwaysOff": "Всегда отключать",
+  "wifiHintAlwaysOn": "Всегда держать этот туннель включённым при подключении устройства к Wi-Fi.",
+  "wifiHintAlwaysOff": "Всегда держать этот туннель выключенным при подключении устройства к Wi-Fi.",
+  "dnsNotOwned": "DNS контролируется другим интерфейсом",
+  "autoBlockedWifiAlwaysOn": "При подключении к Wi-Fi туннель должен быть включён.",
+  "autoBlockedWifiAlwaysOff": "При подключении к Wi-Fi туннель должен быть выключен.",
+  "dnsControlledBy": "DNS контролируется интерфейсом {iface}",
+  "deleteStopFailed": "Не удалось остановить интерфейс; файлы не удалены: "
 }

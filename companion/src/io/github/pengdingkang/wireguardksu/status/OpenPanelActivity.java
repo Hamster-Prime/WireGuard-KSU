@@ -1,4 +1,4 @@
-package com.wireguard.ksu.status;
+package io.github.pengdingkang.wireguardksu.status;
 
 import android.app.Activity;
 import android.os.Bundle;

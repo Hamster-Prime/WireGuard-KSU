@@ -609,11 +609,24 @@ get_android_default_table() {
         if ($i == "lookup") tbl = $(i + 1)
       }
       if (tbl == "" || tbl == "main" || tbl == "local" || tbl == "default" || tbl ~ /^(wg|tun|tap|ppp|dummy|lo|legacy_|local_network)/) next
-      if (prio == 31000 || prio == 22000) { exact = tbl; exit }
-      if (prio >= 19000 && prio <= 31999 && $0 ~ /fwmark 0x0\// && fallback == "") fallback = tbl
+      # A uidrange-specific rule is an application policy, not the system
+      # system-wide default network. Never mistake it for the active underlay
+      # table when OEMs reuse priority 22000/31000 for per-UID rules.
+      if ($0 ~ /(^|[[:space:]])uidrange([[:space:]]|$)/) next
+      # Newer Android releases use 31000.  ip rule output is priority-sorted,
+      # so an unconditional exit on a leftover 22000 rule could select the
+      # stale legacy table before the active 31000 default-network table.
+      # Restrict exact matches to netd catch-all local-output rules. Rules
+      # with uidrange are per-application policy and must never be mistaken
+      # for the device active default network.
+      is_default = ($0 ~ /fwmark 0x0\/0xffff/ && $0 ~ /(^|[[:space:]])iif lo([[:space:]]|$)/ && $0 !~ /uidrange/)
+      if (is_default && prio == 31000) exact31000 = tbl
+      else if (is_default && prio == 22000 && exact22000 == "") exact22000 = tbl
+      if (is_default && prio >= 19000 && prio <= 31999 && fallback == "") fallback = tbl
     }
     END {
-      if (exact != "") print exact
+      if (exact31000 != "") print exact31000
+      else if (exact22000 != "") print exact22000
       else if (fallback != "") print fallback
     }
   ')
@@ -692,6 +705,12 @@ get_underlay_default_route() {
   fi
 
   # 2. Fallback: scan all tables for a live physical default route, strictly excluding IMS/non-Internet ifaces
+  # Avoid a ConnectivityService dump when this family has no physical default
+  # candidate at all. This is common on IPv4-only Wi-Fi and keeps the 10s
+  # underlay signature poll free of unnecessary dumpsys work. We still query
+  # it when a candidate exists, because an IMS rmnet route must be filtered.
+  candidate_routes=$(printf '%s\n' "$all_routes" | parse_default_route_from_lines)
+  [ -n "$candidate_routes" ] || return 0
   non_inet=$(get_non_internet_ifaces)
   printf '%s\n' "$all_routes" | parse_default_route_from_lines "$non_inet"
 }
@@ -907,6 +926,7 @@ repair_endpoint_routes() {
 repair_endpoint_routes_locked() {
   filter="$1"
   force_refresh="${2:-0}"
+  cleanup_endpoint_dns_bypass
   any_route_changed=0
   for conf in "$wg_data"/*.conf; do
     [ -f "$conf" ] || continue
@@ -1148,22 +1168,41 @@ add_allowed_ip_route() {
       return 0
     fi
   fi
-  if [ "$cidr" != "0.0.0.0/0" ] && [ "$cidr" != "::/0" ]; then
-    existing=$(ip "-$family" route show table main "$cidr" dev "$route_iface" 2>/dev/null | head -1)
-    if [ -n "$existing" ]; then
-      case "$existing" in
-        default*|0.0.0.0/0*|::/0*) ;;
-        *) return 0 ;;
-      esac
-    fi
+  # `replace` silently steals another interface's identical prefix route.
+  # Treat an already-installed route on this tunnel as success, but never
+  # overwrite a same-prefix route owned by Android or another module.
+  cidr_len=${cidr#*/}
+  case "$cidr" in
+    */*) ;;
+    *) [ "$family" = 6 ] && cidr_len=128 || cidr_len=32 ;;
+  esac
+  existing=$(ip "-$family" route show table main "$cidr" 2>/dev/null | awk -v want_len="$cidr_len" '
+    {
+      dest=$1
+      if (dest == "default") route_len=0
+      else if (index(dest,"/")) { split(dest,a,"/"); route_len=a[2]+0 }
+      else route_len=(index(dest,":") ? 128 : 32)
+      # iproute2 canonicalizes host bits in route destinations. Its selector
+      # already limits rows to this network; prefix length distinguishes the
+      # exact route from any more-specific overlapping entry.
+      if (route_len == want_len) print
+    }
+  ')
+  if [ -n "$existing" ]; then
+    if printf '%s\n' "$existing" | awk -v wg="$route_iface" '
+      { for(i=1;i<NF;i++) if($i=="dev" && $(i+1)==wg) own=1 }
+      END { exit !own }
+    '; then return 0; fi
+    wg_log "$route_iface" "refusing to replace existing IPv${family} route for AllowedIPs $cidr"
+    return 1
   fi
   if [ "$family" = "6" ]; then
     # Use metric 50 so WireGuard IPv6 routes beat default kernel/RA routes (metric 256/512/1024).
-    if ! ip -6 route replace "$cidr" dev "$route_iface" metric 50 2>/dev/null; then
-      ip -6 route replace "$cidr" dev "$route_iface" 2>>"$log_file"
+    if ! ip -6 route add "$cidr" dev "$route_iface" metric 50 2>/dev/null; then
+      ip -6 route add "$cidr" dev "$route_iface" 2>>"$log_file"
     fi
   else
-    ip -4 route replace "$cidr" dev "$route_iface" 2>>"$log_file"
+    ip -4 route add "$cidr" dev "$route_iface" 2>>"$log_file"
   fi
 }
 
@@ -1581,6 +1620,7 @@ configure_dns_family() {
 }
 
 cleanup_dns_redirect() {
+  cleanup_endpoint_dns_bypass
   if [ ! -f "$wg_data/dns.active" ] && [ ! -f "$wg_data/.dns-pending" ] &&
       [ ! -f "$private_dns_backup" ] && [ ! -f "$underlay_dns_state_file" ]; then return 0; fi
   cleanup_rc=0
@@ -1656,6 +1696,15 @@ dnsresolver_set_servers() (
     ds_search=$(printf '%s' "$ds_domains" | tr ',' ' ')
     [ "$ds_words" != - ] || ds_words=""
     [ "$ds_search" != - ] || ds_search=""
+    # Android 9's resolver rejects an empty set via setnetdns.  This is the
+    # normal rollback representation for a network that had no explicit DNS;
+    # clear it with the dedicated command instead of sending a zero-server
+    # transaction (which leaves our injected resolver installed).
+    if [ -z "$ds_words" ]; then
+      ds_out=$(ndc resolver clearnetdns "$ds_netid" 2>&1) || return 1
+      printf '%s\n' "$ds_out" | grep -Eq '^200[[:space:]]'
+      return $?
+    fi
     # shellcheck disable=SC2086
     ds_out=$(ndc resolver setnetdns "$ds_netid" "$ds_search" $ds_words 2>&1) || return 1
     printf '%s\n' "$ds_out" | grep -Eq '^200[[:space:]]'
@@ -1681,6 +1730,13 @@ dnsresolver_set_servers() (
   # tls timeout=0, resolverOptions=null, transportTypes=[type], metered,
   # dohParams=null, interfaceNames=[iface]. Older AIDL readers skip the tail.
   ds_size=$((ds_size + 52))
+  # Unknown transport (-1) is emitted by older OEM dumpsys formats.  Passing
+  # it to IDnsResolver causes the whole Binder transaction to be rejected;
+  # an empty transport array lets netd infer the network safely.
+  case "$ds_type" in
+    0|1|2|3) ds_transport_args="i32 1 i32 $ds_type" ;;
+    *) ds_transport_args="i32 0"; ds_size=$((ds_size - 4)) ;;
+  esac
   if [ -n "$ds_iface" ]; then
     ds_bytes=$(( ((${#ds_iface} + 1) * 2 + 3) / 4 * 4 ))
     ds_size=$((ds_size + 4 + ds_bytes))
@@ -1688,7 +1744,7 @@ dnsresolver_set_servers() (
   else ds_ifs="i32 0"; fi
   # shellcheck disable=SC2086
   ds_out=$(service call dnsresolver 3 i32 1 i32 "$ds_size" i32 "$ds_netid" $ds_param_args $ds_args \
-    s16 "" i32 0 i32 0 s16 "" i32 0 i32 0 i32 1 i32 "$ds_type" i32 "$ds_metered" i32 0 $ds_ifs 2>&1) || return 1
+    s16 "" i32 0 i32 0 s16 "" i32 0 i32 0 $ds_transport_args i32 "$ds_metered" i32 0 $ds_ifs 2>&1) || return 1
   printf '%s\n' "$ds_out" | grep -Eq 'Parcel\([[:space:]]*(0x[0-9a-fA-F]+:[[:space:]]*)?00000000([[:space:]]|$)'
 )
 
@@ -1854,15 +1910,22 @@ EOF_NETWORKS
 
 restore_underlay_dns() (
   [ -f "$underlay_dns_state_file" ] || return 0
+  pending_state_file="${underlay_dns_state_file}.restore.$$"
+  : > "$pending_state_file" || return 1
+  trap 'rm -f "$pending_state_file"' EXIT
   boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
   sdk=$(getprop ro.build.version.sdk 2>/dev/null)
   networks=$(physical_dns_networks)
   raw=$(dumpsys dnsresolver 2>/dev/null)
   [ "$sdk" = 28 ] || [ -n "$raw" ] || return 1
   dump=$(printf '%s\n' "$raw" | dnsresolver_networks)
-  while read -r tag id epoch iface orig domains want previous; do
+  while IFS= read -r state_line; do
+    [ -n "$state_line" ] || continue
+    read -r tag id epoch iface orig domains want previous <<EOF_STATE
+$state_line
+EOF_STATE
     case "$tag" in
-      v2) [ "$epoch" = "$boot" ] || continue ;;
+      v2) if [ "$epoch" != "$boot" ]; then continue; fi ;;
       # Pre-strict builds only filled *empty* netIds. Migrate those entries
       # without treating the old injected servers as a carrier configuration.
       *[!0-9]*|"") continue ;;
@@ -1873,7 +1936,12 @@ restore_underlay_dns() (
       read -r _ net_iface lp_servers lp_domains tr metered <<EOF_LINK
 $row
 EOF_LINK
-      [ -z "$iface" ] || [ "$iface" = "$net_iface" ] || continue
+      if [ -n "$iface" ] && [ "$iface" != "$net_iface" ]; then
+        # A netId can be recycled while the device is handing off.  Keep the
+        # journal entry so a later recovery pass can match the new link.
+        printf '%s\n' "$state_line" >> "$pending_state_file"
+        continue
+      fi
       iface=$net_iface
     else
       lp_servers='?'; lp_domains=-; tr=-1; metered=0
@@ -1881,21 +1949,42 @@ EOF_LINK
     if [ "$sdk" = 28 ]; then
       # LinkProperties are authoritative on Android 9; do not restore a
       # snapshot onto a disappeared/reused netId.
-      if [ -z "$row" ] || [ "$lp_servers" = '?' ]; then continue; fi
+      if [ -z "$row" ] || [ "$lp_servers" = '?' ]; then
+        # Resolver/link state is transient during a handoff.  Do not discard
+        # the only copy of the user's DNS configuration here.
+        printf '%s\n' "$state_line" >> "$pending_state_file"
+        continue
+      fi
       params=-
     else
       row=$(printf '%s\n' "$dump" | awk -v id="$id" '$1==id {print $3,$5; exit}')
-      [ -n "$row" ] || continue
+      if [ -z "$row" ]; then
+        printf '%s\n' "$state_line" >> "$pending_state_file"
+        continue
+      fi
       read -r current params <<EOF_CURRENT
 $row
 EOF_CURRENT
       # If Android already replaced our values, its current config wins.
-      dns_lists_equal "$current" "$want" || { [ -n "$previous" ] && [ "$previous" != - ] && dns_lists_equal "$current" "$previous"; } || continue
+      if ! dns_lists_equal "$current" "$want" &&
+          { [ -z "$previous" ] || [ "$previous" = - ] || ! dns_lists_equal "$current" "$previous"; }; then
+        # Keep the entry when readback is inconsistent.  netd may still be
+        # applying the injected list; deleting the journal would make the
+        # rollback permanently unrecoverable.
+        printf '%s\n' "$state_line" >> "$pending_state_file"
+        continue
+      fi
     fi
     if [ "$lp_servers" != '?' ]; then orig=$lp_servers; domains=$lp_domains; fi
     dnsresolver_set_servers "$id" "$orig" "$domains" "$params" "$tr" "$metered" "$iface" || return 1
   done < "$underlay_dns_state_file"
-  rm -f "$underlay_dns_state_file" "${underlay_dns_state_file}".fail.*
+  trap - EXIT
+  if [ -s "$pending_state_file" ]; then
+    mv -f "$pending_state_file" "$underlay_dns_state_file"
+  else
+    rm -f "$pending_state_file" "$underlay_dns_state_file"
+  fi
+  rm -f "${underlay_dns_state_file}".fail.*
 )
 
 find_active_dns_targets() {
@@ -2570,6 +2659,10 @@ sync_tethering() (
 # temporarily fail. Still install the IPv6 deny on any new downstream. Do
 # not proceed with new IPv4 accepts or report a successful DNS transaction.
 repair_dns_and_tethering() {
+  # A resolver worker killed with SIGKILL cannot run its EXIT trap. Reap any
+  # temporary physical-DNS exception and restore its host routes before
+  # validating the long-lived strict-DNS policy.
+  cleanup_endpoint_dns_bypass
   if ensure_dns_redirect_intact; then sync_tethering
   else
     dns_rc=$?
@@ -2583,6 +2676,14 @@ repair_dns_and_tethering() {
 get_underlay_effective_mtu() {
   min_mtu=1500
   is_cellular_underlay=0
+  mtu_iface="$1"
+  tunnel_has_ipv6=0
+  mtu_conf="$wg_data/$mtu_iface.conf"
+  if [ -f "$mtu_conf" ] && grep -Eq '^[[:space:]]*Address[[:space:]]*=.*:' "$mtu_conf"; then
+    tunnel_has_ipv6=1
+  elif $WG show "$mtu_iface" allowed-ips 2>/dev/null | grep -q ':'; then
+    tunnel_has_ipv6=1
+  fi
 
   for fam in 4 6; do
     u_route=$(get_underlay_default_route "$fam")
@@ -2595,17 +2696,25 @@ get_underlay_effective_mtu() {
       dev_mtu=$(cat "/sys/class/net/$u_dev/mtu" 2>/dev/null)
       case "$dev_mtu" in
         *[!0-9]*|"") ;;
-        *) [ "$dev_mtu" -ge 1280 ] && [ "$dev_mtu" -lt "$min_mtu" ] && min_mtu="$dev_mtu" ;;
+        *)
+          # IPv4 permits paths below 1280 (the IPv4 minimum is 576); the
+          # previous unconditional floor discarded valid LTE/USB MTUs.
+          mtu_floor=576
+          [ "$fam" = "6" ] && [ "$tunnel_has_ipv6" = "1" ] && mtu_floor=1280
+          [ "$dev_mtu" -ge "$mtu_floor" ] && [ "$dev_mtu" -lt "$min_mtu" ] && min_mtu="$dev_mtu"
+          ;;
       esac
     fi
     u_tbl=$(get_android_default_table "$fam")
     if [ -n "$u_tbl" ]; then
-      rt_mtu=$(ip "-$fam" route show table "$u_tbl" 2>/dev/null | awk '
+      rt_mtu=$(ip "-$fam" route show table "$u_tbl" 2>/dev/null | awk -v fam="$fam" '
         ($1 == "default" || $1 == "0.0.0.0/0" || $1 == "::/0") {
           for (i = 1; i < NF; i++) {
             if ($i == "mtu" && $(i + 1) ~ /^[0-9]+$/) {
               m = $(i + 1) + 0
-              if (m >= 1280 && (best == 0 || m < best)) best = m
+              # Collect the path ceiling independently from inner family;
+              # WireGuard tunnel IPv6 minimum is applied after overhead below.
+              if (m >= 576 && (best == 0 || m < best)) best = m
             }
           }
         }
@@ -2626,7 +2735,7 @@ get_underlay_effective_mtu() {
         line = $0
         while (match(line, /mtu [0-9]+/)) {
           tok = substr(line, RSTART + 4, RLENGTH - 4) + 0
-          if (tok >= 1280 && (best == 0 || tok < best)) best = tok
+          if (tok >= 576 && (best == 0 || tok < best)) best = tok
           line = substr(line, RSTART + RLENGTH)
         }
       }
@@ -2645,7 +2754,9 @@ get_underlay_effective_mtu() {
 
   # Subtract 80 bytes (WireGuard over IPv6 encapsulation overhead; safely covers IPv4 60B too)
   eff_mtu=$((min_mtu - 80))
-  [ "$eff_mtu" -lt 1280 ] && eff_mtu=1280
+  mtu_floor=576
+  [ "$tunnel_has_ipv6" = "1" ] && mtu_floor=1280
+  [ "$eff_mtu" -lt "$mtu_floor" ] && eff_mtu="$mtu_floor"
   echo "$eff_mtu"
 }
 
@@ -2658,9 +2769,16 @@ sync_tunnel_mtu() {
   case "$cfg_mtu" in
     *[!0-9]*|"") cfg_mtu=1420 ;;
   esac
-  [ "$cfg_mtu" -lt 1280 ] && cfg_mtu=1280
+  # Keep the IPv6-safe 1280 floor only when this tunnel carries IPv6.  IPv4
+  # tunnels may validly use 576+ (after encapsulation), even on IPv6 underlay.
+  cfg_floor=576
+  if grep -Eq '^[[:space:]]*Address[[:space:]]*=.*:' "$wg_data/$mtu_iface.conf" 2>/dev/null ||
+      $WG show "$mtu_iface" allowed-ips 2>/dev/null | grep -q ':'; then
+    cfg_floor=1280
+  fi
+  [ "$cfg_mtu" -lt "$cfg_floor" ] && cfg_mtu="$cfg_floor"
 
-  eff_mtu=$(get_underlay_effective_mtu)
+  eff_mtu=$(get_underlay_effective_mtu "$mtu_iface")
   target_mtu="$cfg_mtu"
   if [ -n "$eff_mtu" ] && [ "$eff_mtu" -lt "$target_mtu" ]; then
     target_mtu="$eff_mtu"
@@ -3463,6 +3581,130 @@ resolve_host() (
   resolve_host6 "$host"
 )
 
+# Return the resolver addresses Android reported for the physical networks
+# before strict tunnel DNS replaced them.  The journal is preferred because it
+# survives a ConnectivityService race; the live connectivity dump is a useful
+# fallback on a fresh handoff.
+underlay_dns_servers() {
+  boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+  if [ -f "$underlay_dns_state_file" ] && [ -n "$boot" ]; then
+    awk -v boot="$boot" '$1 == "v2" && $3 == boot && $5 != "-" { print $5 }' \
+      "$underlay_dns_state_file" 2>/dev/null
+  fi
+  physical_dns_networks 2>/dev/null | awk '$3 != "?" && $3 != "-" { print $3 }'
+}
+
+cleanup_endpoint_dns_bypass() {
+  # Recover a route journal left by SIGKILL before removing the exception.
+  # Normal EXIT cleanup also runs this path; repeated restoration is harmless.
+  for state_file in "$wg_data"/.endpoint-dns-route.*; do
+    [ -f "$state_file" ] || continue
+    restore_endpoint_dns_routes "$state_file"
+    rm -f "$state_file"
+  done
+  for xt in iptables ip6tables; do
+    command -v "$xt" >/dev/null 2>&1 || continue
+    while "$xt" -w 3 -t nat -D OUTPUT -j WGKSU_ENDPOINT_DNS 2>/dev/null; do :; done
+    while "$xt" -w 3 -t filter -D OUTPUT -j WGKSU_ENDPOINT_DNS 2>/dev/null; do :; done
+    "$xt" -w 3 -t nat -F WGKSU_ENDPOINT_DNS 2>/dev/null || true
+    "$xt" -w 3 -t nat -X WGKSU_ENDPOINT_DNS 2>/dev/null || true
+    "$xt" -w 3 -t filter -F WGKSU_ENDPOINT_DNS 2>/dev/null || true
+    "$xt" -w 3 -t filter -X WGKSU_ENDPOINT_DNS 2>/dev/null || true
+  done
+}
+
+restore_endpoint_dns_routes() {
+  state_file="${1:-}"
+  [ -f "$state_file" ] || return 0
+  while IFS='|' read -r family server old_route; do
+    [ -n "$family" ] || continue
+    [ -n "$server" ] || continue
+    case "$family" in
+      4) prefix=32 ;; 6) prefix=128 ;; *) continue ;;
+    esac
+    if [ -z "$old_route" ]; then
+      ip "-$family" route del "$server/$prefix" 2>/dev/null || true
+      continue
+    fi
+    # shellcheck disable=SC2086
+    set -- $old_route
+    [ "$1" = "$server/$prefix" ] && shift
+    ip "-$family" route replace "$server/$prefix" "$@" 2>/dev/null || true
+  done < "$state_file"
+}
+
+# Resolve a hostname through a saved physical resolver while strict DNS is
+# active.  A temporary, module-owned OUTPUT exception prevents the resolver
+# query from being DNATed back into the tunnel.  The physical host route and
+# firewall exception are restored in EXIT cleanup; stale chains are removed
+# by the next repair pass if this worker is killed abruptly.
+resolve_host_via_underlay() (
+  host="$1"
+  lookup_deadline=$(($(date +%s) + 5))
+  route_state=$(mktemp "$wg_data/.endpoint-dns-route.XXXXXX") || return 1
+  trap 'cleanup_endpoint_dns_bypass; restore_endpoint_dns_routes "$route_state"; rm -f "$route_state"' EXIT HUP INT TERM
+  cleanup_endpoint_dns_bypass
+
+  servers=$(underlay_dns_servers)
+  [ -n "$servers" ] || return 1
+  for server_list in $servers; do
+    old_ifs=$IFS; IFS=,
+    # shellcheck disable=SC2086
+    set -- $server_list
+    IFS=$old_ifs
+    for server in "$@"; do
+      [ -n "$server" ] || continue
+      if is_ipv4 "$server"; then
+        family=4; prefix=32; xt=iptables
+      elif is_ipv6 "$server"; then
+        family=6; prefix=128; xt=ip6tables
+      else
+        continue
+      fi
+      command -v "$xt" >/dev/null 2>&1 || continue
+
+      old_route=$(ip "-$family" route show table main "$server/$prefix" 2>/dev/null | head -1)
+      route_tmp="$wg_data/.endpoint-dns-route.added.$$"
+      : > "$route_tmp"
+      if ! add_endpoint_route "$family" endpoint-dns "$server" "$route_tmp" 1; then
+        rm -f "$route_tmp"
+        continue
+      fi
+      printf '%s|%s|%s\n' "$family" "$server" "$old_route" >> "$route_state"
+      rm -f "$route_tmp"
+
+      "$xt" -w 3 -t nat -N WGKSU_ENDPOINT_DNS 2>/dev/null || true
+      "$xt" -w 3 -t filter -N WGKSU_ENDPOINT_DNS 2>/dev/null || true
+      # ACCEPT in nat is intentional: RETURN would fall through to the
+      # module's strict-DNS DNAT jump immediately after this temporary jump.
+      "$xt" -w 3 -t nat -A WGKSU_ENDPOINT_DNS -d "$server" -p udp --dport 53 -j ACCEPT 2>/dev/null || continue
+      "$xt" -w 3 -t nat -A WGKSU_ENDPOINT_DNS -d "$server" -p tcp --dport 53 -j ACCEPT 2>/dev/null || continue
+      "$xt" -w 3 -t filter -A WGKSU_ENDPOINT_DNS -d "$server" -p udp --dport 53 -j ACCEPT 2>/dev/null || continue
+      "$xt" -w 3 -t filter -A WGKSU_ENDPOINT_DNS -d "$server" -p tcp --dport 53 -j ACCEPT 2>/dev/null || continue
+      "$xt" -w 3 -t nat -C OUTPUT -j WGKSU_ENDPOINT_DNS 2>/dev/null || \
+        "$xt" -w 3 -t nat -I OUTPUT 1 -j WGKSU_ENDPOINT_DNS 2>/dev/null || continue
+      "$xt" -w 3 -t filter -C OUTPUT -j WGKSU_ENDPOINT_DNS 2>/dev/null || \
+        "$xt" -w 3 -t filter -I OUTPUT 1 -j WGKSU_ENDPOINT_DNS 2>/dev/null || continue
+
+      answer=$(endpoint_lookup "$busybox" nslookup "$host" "$server" 2>/dev/null | awk -v family="$family" '
+        /^Name:/ || /^Non-authoritative answer:/ { answer=1; next }
+        answer {
+          for (i=1; i<=NF; i++) {
+            v=$i; sub(/#.*/, "", v); gsub(/^\[/, "", v); gsub(/\]$/, "", v)
+            if (family == 4 && v ~ /^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$/) { print v; exit }
+            if (family == 6 && v ~ /^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*$/ && v ~ /:/) { print v; exit }
+          }
+        }
+      ')
+      if [ -n "$answer" ]; then
+        printf '%s\n' "$answer"
+        return 0
+      fi
+    done
+  done
+  return 1
+)
+
 # re-resolve domain endpoints for running interfaces, update if IP changed
 reresolve_dns() {
   tunnel_operation reresolve "${1:-}"
@@ -3494,7 +3736,15 @@ reresolve_dns_locked() {
       is_ipv4 "$host" && continue
       is_ipv6 "$host" && continue
 
-      new_ip=$(resolve_host "$host")
+      if [ -f "$wg_data/dns.active" ]; then
+        # Bypass the module-owned DNS redirect through a saved physical
+        # resolver and a temporary host route/firewall exception. This keeps
+        # endpoint refresh live while strict tunnel DNS is active without
+        # recursively querying the tunnel's own resolver.
+        new_ip=$(resolve_host_via_underlay "$host") || new_ip=""
+      else
+        new_ip=$(resolve_host "$host") || new_ip=""
+      fi
       [ -z "$new_ip" ] && continue
 
       # get current endpoint IP from wg show
@@ -4164,10 +4414,17 @@ auto_tunnel_watch() {
     return 0
   fi
   printf '%s\n' "$$" > "$autotunnel_pid_file"
-  trap 'rm -f "$autotunnel_pid_file"' 0 1 2 15
+  # EXIT performs cleanup; signal traps must also terminate the watcher.
+  # A cleanup-only trap leaves the 3s loop alive after SIGTERM on mksh.
+  trap 'rm -f "$autotunnel_pid_file"; exit 129' 1
+  trap 'rm -f "$autotunnel_pid_file"; exit 130' 2
+  trap 'rm -f "$autotunnel_pid_file"; exit 143' 15
+  trap 'rm -f "$autotunnel_pid_file"' 0
 
   last_net_key=""
   last_underlay_sig=""
+  net_state_cached=0
+  net_refresh_tick=0
   reconcile_tick=0
   dns_check_tick=0
   reval_tick=0
@@ -4182,6 +4439,8 @@ auto_tunnel_watch() {
     if [ "$has_running" = "0" ] && [ "$has_autotunnel" = "0" ]; then
       last_net_key=""
       last_underlay_sig=""
+      net_state_cached=0
+      net_refresh_tick=0
       dns_check_tick=0
       reval_tick=0
       reval_attempts=0
@@ -4196,6 +4455,9 @@ auto_tunnel_watch() {
       underlay_sig=$(get_underlay_signature)
       if [ -n "$last_underlay_sig" ] && [ "$underlay_sig" != "$last_underlay_sig" ]; then
         last_underlay_sig="$underlay_sig"
+        # A route signature change is a strong handoff signal. Refresh the
+        # slower SSID/SIM snapshot immediately rather than waiting for cache.
+        net_refresh_tick=3
         dns_check_tick=0
         reval_tick=0
         reval_attempts=0
@@ -4206,22 +4468,29 @@ auto_tunnel_watch() {
         reval_attempts=0
       else
         dns_check_tick=$((dns_check_tick + 1))
-        if [ "$dns_check_tick" -ge 10 ]; then
+        # The route signature above still detects handoffs every 10s. DNS
+        # repair itself is deliberately slower: it touches iptables/netd and
+        # should not run every few seconds on an idle, healthy tunnel.
+        if [ "$dns_check_tick" -ge 6 ]; then
           dns_check_tick=0
           tunnel_operation check-dns
         fi
         # Clear stuck Pixel/Android "!" unvalidated state right after boot or network handoff.
         # Android NetworkMonitor ignores forceReevaluation until IGNORE_REEVALUATE_ATTEMPTS (5)
-        # probes complete (~35-65s under GFW blackhole), so keep polling every 6s for ~90s,
-        # then throttle to every 30s until VALIDATED; reset immediately once validated.
+        # probes complete. Sample at most every 30s, rather than invoking
+        # dumpsys/settings every 10s, then throttle retries after the initial window.
         reval_tick=$((reval_tick + 1))
-        if [ "$reval_tick" -ge 2 ]; then
+        if [ "$reval_tick" -ge 6 ]; then
           reval_tick=0
-          # ConnectivityService may re-push an empty DNS config at any time; re-fill it
-          tunnel_operation check-underlay-dns || true
-          if [ -n "$(get_android_unvalidated_netids)" ]; then
+          # Avoid the relatively expensive DNS transaction unless an
+          # unvalidated network is actually present.
+          unvalidated_netids=$(get_android_unvalidated_netids)
+          if [ -n "$unvalidated_netids" ]; then
             reval_attempts=$((reval_attempts + 1))
             if [ "$reval_attempts" -le 15 ] || [ $((reval_attempts % 5)) -eq 0 ]; then
+              # ConnectivityService may re-push an empty DNS config; refill it
+              # immediately before asking NetworkMonitor to re-evaluate.
+              tunnel_operation check-underlay-dns || true
               revalidate_unvalidated_networks 1 || true
             fi
           else
@@ -4237,14 +4506,26 @@ auto_tunnel_watch() {
 
     # 2. Auto-tunnel watcher (Wi-Fi SSID include/exclude & dual-SIM transitions)
     if [ "$has_autotunnel" = "1" ]; then
-      detect_network_state
-      if [ "$net_transport" != "none" ] && { [ "$net_transport" != "wifi" ] || [ -n "$net_wifi_ssid" ]; }; then
+      # dumpsys connectivity / wifi and settings reads are relatively costly.
+      # Route signature checks remain fast; cache the richer Wi-Fi/SIM snapshot
+      # for 60s and refresh immediately after a detected route handoff.
+      net_refresh_tick=$((net_refresh_tick + 1))
+      if [ "$net_state_cached" = "0" ] || [ "$net_refresh_tick" -ge 6 ] || [ "$refresh_routes" = force ]; then
+        detect_network_state
+        net_state_cached=1
+        net_refresh_tick=0
+      fi
+      # SSID is only required by include/exclude policy. always_on/off must
+      # still take effect when Android temporarily redacts/doesn't expose the
+      # connected SSID; eval_autotunnel_decision returns noop for the policies
+      # that actually need a name.
+      if [ "$net_transport" != "none" ]; then
         net_key="${net_transport}|${net_wifi_ssid}|${net_sim_slot}"
         reconcile_tick=$((reconcile_tick + 1))
         # Android may report the new network before its DNS/routes are ready.
         # Reconcile even an unchanged network every ~30s; healthy/paused links
         # cost only a state check. Real handoffs still get an immediate attempt.
-        if [ "$net_key" != "$last_net_key" ] || [ "$refresh_routes" = force ] || [ "$reconcile_tick" -ge 10 ]; then
+        if [ "$net_key" != "$last_net_key" ] || [ "$refresh_routes" = force ] || [ "$reconcile_tick" -ge 6 ]; then
           if [ "$net_key" != "$last_net_key" ] && [ "$refresh_routes" != force ]; then
             refresh_routes=normal
           fi
@@ -4260,20 +4541,27 @@ auto_tunnel_watch() {
       fi
     else
       last_net_key=""
+      net_state_cached=0
+      net_refresh_tick=0
     fi
     case "$refresh_routes" in
       force) any_running && repair_endpoint_routes "" 1 ;;
       normal) any_running && repair_endpoint_routes "" ;;
     esac
 
-    sleep 3
+    # Underlay routes are checked every 10s; richer SSID/SIM state and resolver
+    # maintenance are sampled at most every 60s above. A route handoff still
+    # forces an immediate refresh, while idle devices avoid repeated dumpsys,
+    # settings and netd work.
+    sleep 10
   done
 }
 
 # --- Native Pixel Status Bar Notification & One-Tap Actions ---
 
-notif_pkg="com.wireguard.ksu.status"
-notif_req_dir="${WGKSU_NOTIF_DIR:-/data/user/0/com.wireguard.ksu.status/files}"
+notif_pkg="io.github.pengdingkang.wireguardksu.status"
+notif_req_dir="${WGKSU_NOTIF_DIR:-/data/user/0/io.github.pengdingkang.wireguardksu.status/files}"
+legacy_notif_pkg="com.wireguard.ksu.status"
 notif_req_file="$notif_req_dir/action.req"
 notif_pid_file="$wg_data/notifwatch.pid"
 notif_conf_file="$wg_data/notification"
@@ -4281,12 +4569,14 @@ notif_state_file="$wg_data/.notification_state"
 
 get_notification_enabled() {
   if [ -f "$notif_conf_file" ]; then
-    NOTIFICATION_ENABLED=1
+    # Notifications are an opt-in feature.  Existing installations that have
+    # no preference must stay quiet until the user explicitly enables them.
+    NOTIFICATION_ENABLED=0
     # shellcheck disable=SC1090
     . "$notif_conf_file" 2>/dev/null
-    echo "${NOTIFICATION_ENABLED:-1}"
+    echo "${NOTIFICATION_ENABLED:-0}"
   else
-    echo "1"
+    echo "0"
   fi
 }
 
@@ -4307,6 +4597,15 @@ set_notification_enabled() {
 
 ensure_companion_installed() {
   command -v pm >/dev/null 2>&1 || return 0
+  # Migrate installs from the original vendor-looking identifier. Android
+  # treats package IDs as immutable, so it cannot be upgraded in-place.
+  if pm path --user 0 "$legacy_notif_pkg" 2>/dev/null | grep -q '^package:'; then
+    if command -v am >/dev/null 2>&1; then
+      am broadcast --user 0 -n "${legacy_notif_pkg}/.StatusReceiver" \
+        -a "${legacy_notif_pkg}.CANCEL" >/dev/null 2>&1 || true
+    fi
+    pm uninstall "$legacy_notif_pkg" >/dev/null 2>&1 || true
+  fi
   apk_src=""
   if [ -f "$wg_data/wgksu-status.apk" ]; then
     apk_src="$wg_data/wgksu-status.apk"
@@ -4325,7 +4624,21 @@ ensure_companion_installed() {
 
   if [ "$pkg_installed" = "0" ] || { [ -n "$apk_stamp" ] && [ "$apk_stamp" != "$saved_stamp" ]; }; then
     [ -n "$apk_src" ] || return 1
-    pm install -r -g "$apk_src" >/dev/null 2>&1 || pm install -r "$apk_src" >/dev/null 2>&1 || return 1
+    install_error=""
+    if ! install_error=$(pm install -r -g "$apk_src" 2>&1); then
+      if ! install_error=$(pm install -r "$apk_src" 2>&1); then
+        # Debug/PR builds use ephemeral signing keys. If one is installed and
+        # the next build has a different signer, replace this tiny optional
+        # app rather than leaving notifications permanently unable to update.
+        case "$install_error" in
+          *INSTALL_FAILED_UPDATE_INCOMPATIBLE*)
+            pm uninstall "$notif_pkg" >/dev/null 2>&1 || return 1
+            pm install -g "$apk_src" >/dev/null 2>&1 || pm install "$apk_src" >/dev/null 2>&1 || return 1
+            ;;
+          *) return 1 ;;
+        esac
+      fi
+    fi
     pm grant "$notif_pkg" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
     if command -v appops >/dev/null 2>&1; then
       appops set "$notif_pkg" POST_NOTIFICATION allow >/dev/null 2>&1 || true
@@ -4953,7 +5266,9 @@ case "$1" in
     reresolve_dns "$2"
     ;;
   repair-routes)
-    repair_endpoint_routes "$2" 1
+    # Periodic safety-net repairs should be change driven.  A forced refresh
+    # is reserved for an explicit underlay handoff in auto-tunnel-watch.
+    repair_endpoint_routes "$2" 0
     ;;
   cleanup-route-locks)
     cleanup_boot_endpoint_routes_locks

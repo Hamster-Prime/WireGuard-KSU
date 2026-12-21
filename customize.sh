@@ -96,7 +96,7 @@ if ! ls "$wg_data"/wg*.conf >/dev/null 2>&1; then
 [Interface]
 PrivateKey = ${privkey}
 Address = 10.0.0.2/24
-# DNS = 1.1.1.1
+# DNS = 10.0.0.1
 # MTU = 1420
 
 [Peer]
@@ -122,6 +122,16 @@ fi
 
 # install binaries
 ui_print "- $install_binaries_installing"
+# Remove the legacy companion ID used by earlier module revisions. Android
+# cannot migrate a package name; remove its old status notification before
+# the opt-in replacement is installed by `wgksu notification enable`.
+if command -v pm >/dev/null 2>&1 && pm path --user 0 com.wireguard.ksu.status >/dev/null 2>&1; then
+  if command -v am >/dev/null 2>&1; then
+    am broadcast --user 0 -n com.wireguard.ksu.status/.StatusReceiver \
+      -a com.wireguard.ksu.status.CANCEL >/dev/null 2>&1 || true
+  fi
+  pm uninstall com.wireguard.ksu.status >/dev/null 2>&1 || true
+fi
 # overlay mount
 mkdir -p "$MODPATH/system/bin"
 cp -f "$MODPATH/wg" "$MODPATH/system/bin/"
@@ -140,18 +150,10 @@ chmod 755 "$wg_data/wg" "$wg_data/wgksu"
 # Never leave an old transport worker serving traffic after an L3 upgrade.
 # Revocation closes its nonpersistent TUN; reconciliation cleans owned rules.
 rm -f "$wg_data/wgksu-proxy" "$wg_data"/.tether6proxy/*.lease "$wg_data/tether-l3-plan.sh"
-if [ -f "$MODPATH/companion/wgksu-status.apk" ]; then
-  cp -f "$MODPATH/companion/wgksu-status.apk" "$wg_data/wgksu-status.apk"
-  chmod 644 "$wg_data/wgksu-status.apk"
-  if command -v pm >/dev/null 2>&1; then
-    pm install -r -g "$wg_data/wgksu-status.apk" >/dev/null 2>&1 || \
-      pm install -r "$wg_data/wgksu-status.apk" >/dev/null 2>&1 || true
-    pm grant com.wireguard.ksu.status android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-    if command -v appops >/dev/null 2>&1; then
-      appops set com.wireguard.ksu.status POST_NOTIFICATION allow >/dev/null 2>&1 || true
-    fi
-  fi
-fi
+# The optional status companion is deliberately not installed with the module.
+# `wgksu notification enable` installs it on demand after the user opts in.
+# Keeping the APK in the module payload lets that command work without a
+# network connection while avoiding an unsolicited package/notification.
 rm -f "$MODPATH/wg" "$MODPATH/wgksu" "$MODPATH/wgksu-ra" "$MODPATH/wgksu-policy" "$MODPATH/wg0.conf.example"
 
 # permissions

@@ -209,19 +209,38 @@ start_iface_when_ready() {
     # Periodic route repair runs independently of DNS re-resolve setting
     (
       while sleep 30; do
+        # Route repair only replaces routes whose underlay actually changed.
+        # Do not force a refresh every 30 seconds: that needlessly flushes
+        # WireGuard endpoint caches and wakes netd on otherwise idle devices.
         "$WGKSU" repair-routes "$iface" 2>/dev/null
       done
     ) &
-    RERESOLVE_ENABLED=1
-    RERESOLVE_INTERVAL=120
-    # shellcheck disable=SC1090
-    [ -f "$wg_data/reresolve.${iface}" ] && . "$wg_data/reresolve.${iface}"
-    if [ "${RERESOLVE_ENABLED:-1}" = "1" ]; then
-      (
-        while sleep "${RERESOLVE_INTERVAL:-120}"; do
+    # Re-read the per-interface file while running so WebUI changes apply
+    # without a reboot. Check every 10s (bounded settings are 30-300s); this
+    # keeps disabling/reconfiguring DNS refresh responsive without restarting
+    # the boot worker. Reset elapsed time while disabled to avoid an immediate
+    # refresh after it is enabled again.
+    (
+      rr_elapsed=0
+      while sleep 10; do
+        RERESOLVE_ENABLED=1
+        RERESOLVE_INTERVAL=120
+        # shellcheck disable=SC1090
+        [ -f "$wg_data/reresolve.${iface}" ] && . "$wg_data/reresolve.${iface}" 2>/dev/null
+        case "${RERESOLVE_INTERVAL:-120}" in
+          30|60|120|300) rr_interval=${RERESOLVE_INTERVAL:-120} ;;
+          *) rr_interval=120 ;;
+        esac
+        if [ "${RERESOLVE_ENABLED:-1}" != "1" ]; then
+          rr_elapsed=0
+          continue
+        fi
+        rr_elapsed=$((rr_elapsed + 10))
+        if [ "$rr_elapsed" -ge "$rr_interval" ]; then
           "$WGKSU" reresolve-dns "$iface" 2>/dev/null
-        done
-      ) &
-    fi
+          rr_elapsed=0
+        fi
+      done
+    ) &
   done
 )&

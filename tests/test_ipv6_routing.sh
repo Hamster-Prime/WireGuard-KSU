@@ -347,6 +347,7 @@ cat > "$test_data/wg1.conf" <<'EOF'
 [Interface]
 PrivateKey = priv1
 Address = 10.10.0.2/24
+MTU = 1000
 
 [Peer]
 PublicKey = pub1
@@ -355,6 +356,7 @@ AllowedIPs = 10.10.0.0/24
 EOF
 
 run_wgksu start wg1 >/dev/null
+[ "$(grep -c 'ip link set wg1 mtu 1000' "$ip_log")" -ge 1 ] || fail "IPv4-only tunnel MTU below 1280 was incorrectly clamped"
 [ "$(wc -l < "$test_state/rules4")" -eq 1 ] || fail "duplicate IPv4 pref 1 rule added on second interface"
 [ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "duplicate IPv6 pref 1 rule added on second interface"
 grep -q '^198.51.100.10/32 via 192.168.1.1 dev wlan0' "$test_state/routes4.main" || fail "IPv4 endpoint /32 was not pinned in main table"
@@ -366,6 +368,24 @@ run_wgksu stop wg1 >/dev/null
 if grep -q '^198.51.100.10/32' "$test_state/routes4.main"; then
   fail "stopping wg1 left stale IPv4 endpoint route"
 fi
+
+echo "2a. An AllowedIPs route never replaces a same-prefix route owned by another interface"
+cat > "$test_data/wg2.conf" <<'EOF'
+[Interface]
+PrivateKey = priv2
+Address = 10.20.0.2/32
+
+[Peer]
+PublicKey = pub2
+Endpoint = 198.51.100.20:51820
+AllowedIPs = 10.10.0.0/24
+EOF
+printf '10.10.0.0/24 dev other0 proto static\n' >> "$test_state/routes4.main"
+if run_wgksu start wg2 >/dev/null 2>&1; then fail "same-prefix AllowedIPs stole another interface route"; fi
+grep -Fxq '10.10.0.0/24 dev other0 proto static' "$test_state/routes4.main" || fail "conflicting route was overwritten"
+! grep -q '^10.10.0.0/24 dev wg2' "$test_state/routes4.main" || fail "conflicting WG route was partially installed"
+run_wgksu stop wg2 >/dev/null 2>&1 || true
+sed -i '/^10\.10\.0\.0\/24 dev other0 proto static$/d' "$test_state/routes4.main"
 
 echo "3. repair-routes restores dropped IPv6 policy rule and repairs endpoint route after network switch"
 : > "$test_state/rules6"
@@ -445,8 +465,8 @@ assert_setup_failure() {
 assert_setup_failure "-4 addr add 10.0.0.2/32 dev wg0" "startup failed at IPv4 Address 10.0.0.2/32"
 assert_setup_failure "-6 addr add fd00:1234::2/128 dev wg0" "startup failed at IPv6 Address fd00:1234::2/128"
 assert_setup_failure "link set wg0 up" "startup failed at link up"
-assert_setup_failure "-4 route replace 0.0.0.0/0 dev wg0" "failed to install AllowedIPs route 0.0.0.0/0"
-assert_setup_failure "-6 route replace ::/0 dev wg0" "failed to install AllowedIPs route ::/0"
+assert_setup_failure "-4 route add 0.0.0.0/0 dev wg0" "failed to install AllowedIPs route 0.0.0.0/0"
+assert_setup_failure "-6 route add ::/0 dev wg0" "failed to install AllowedIPs route ::/0"
 assert_setup_failure "-6 rule add from all lookup main" "startup failed at policy routing"
 
 rm -f "$test_state/reject-ip-prefix"

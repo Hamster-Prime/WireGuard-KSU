@@ -1,4 +1,4 @@
-package com.wireguard.ksu.status;
+package io.github.pengdingkang.wireguardksu.status;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -20,11 +20,11 @@ public final class StatusNotifier {
     public static final String CHANNEL_ID = "wgksu_status_v1";
     public static final int NOTIF_ID = 1001;
 
-    public static final String ACTION_UPDATE = "com.wireguard.ksu.status.UPDATE";
-    public static final String ACTION_CANCEL = "com.wireguard.ksu.status.CANCEL";
-    public static final String ACTION_START = "com.wireguard.ksu.status.ACTION_START";
-    public static final String ACTION_STOP = "com.wireguard.ksu.status.ACTION_STOP";
-    public static final String ACTION_RESUME_AUTO = "com.wireguard.ksu.status.ACTION_RESUME_AUTO";
+    public static final String ACTION_UPDATE = "io.github.pengdingkang.wireguardksu.status.UPDATE";
+    public static final String ACTION_CANCEL = "io.github.pengdingkang.wireguardksu.status.CANCEL";
+    public static final String ACTION_START = "io.github.pengdingkang.wireguardksu.status.ACTION_START";
+    public static final String ACTION_STOP = "io.github.pengdingkang.wireguardksu.status.ACTION_STOP";
+    public static final String ACTION_RESUME_AUTO = "io.github.pengdingkang.wireguardksu.status.ACTION_RESUME_AUTO";
 
     private static final String PREFS = "wgksu_status_cache";
 
@@ -201,7 +201,10 @@ public final class StatusNotifier {
                 .setSubText(subText)
                 // The notification body is status-only. Only its labelled panel action opens UI.
                 .setContentIntent(null)
-                .setOngoing(true)
+                // A disconnected/paused status is informational and may be
+                // dismissed. Keep the notification pinned only while the
+                // tunnel is active or a transition is in progress.
+                .setOngoing(running || busy)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setLocalOnly(true)
@@ -254,7 +257,9 @@ public final class StatusNotifier {
 
     private static void ensureChannel(NotificationManager nm, boolean isZh, boolean isRu) {
         String name = isZh ? "WireGuard 运行状态" : (isRu ? "Статус WireGuard" : "WireGuard Status");
-        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, name, NotificationManager.IMPORTANCE_DEFAULT);
+        // Status updates should not interrupt the user when notifications are
+        // explicitly enabled; actions remain available from the shade.
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, name, NotificationManager.IMPORTANCE_LOW);
         ch.setSound(null, null);
         ch.enableVibration(false);
         ch.enableLights(false);

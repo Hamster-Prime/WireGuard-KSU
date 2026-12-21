@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.wireguard.ksu.status"
-    android:versionCode="4"
-    android:versionName="1.3.3">
+    package="io.github.pengdingkang.wireguardksu.status"
+    android:versionCode="5"
+    android:versionName="1.4.0">
 
     <uses-sdk
         android:minSdkVersion="28"
@@ -19,8 +19,8 @@
             android:name=".StatusReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.wireguard.ksu.status.UPDATE" />
-                <action android:name="com.wireguard.ksu.status.CANCEL" />
+                <action android:name="io.github.pengdingkang.wireguardksu.status.UPDATE" />
+                <action android:name="io.github.pengdingkang.wireguardksu.status.CANCEL" />
             </intent-filter>
         </receiver>
 
@@ -28,9 +28,9 @@
             android:name=".ActionReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.wireguard.ksu.status.ACTION_START" />
-                <action android:name="com.wireguard.ksu.status.ACTION_STOP" />
-                <action android:name="com.wireguard.ksu.status.ACTION_RESUME_AUTO" />
+                <action android:name="io.github.pengdingkang.wireguardksu.status.ACTION_START" />
+                <action android:name="io.github.pengdingkang.wireguardksu.status.ACTION_STOP" />
+                <action android:name="io.github.pengdingkang.wireguardksu.status.ACTION_RESUME_AUTO" />
             </intent-filter>
         </receiver>
 

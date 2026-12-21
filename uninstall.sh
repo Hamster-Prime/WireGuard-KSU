@@ -16,9 +16,11 @@ done
 
 # remove status bar notification companion app cleanly
 if command -v am >/dev/null 2>&1; then
+  am broadcast --user 0 -n io.github.pengdingkang.wireguardksu.status/.StatusReceiver -a io.github.pengdingkang.wireguardksu.status.CANCEL >/dev/null 2>&1 || true
   am broadcast --user 0 -n com.wireguard.ksu.status/.StatusReceiver -a com.wireguard.ksu.status.CANCEL >/dev/null 2>&1 || true
 fi
 if command -v pm >/dev/null 2>&1; then
+  pm uninstall io.github.pengdingkang.wireguardksu.status >/dev/null 2>&1 || true
   pm uninstall com.wireguard.ksu.status >/dev/null 2>&1 || true
 fi
 
@@ -67,22 +69,22 @@ for ipt in iptables ip6tables; do
   command -v "$ipt" >/dev/null 2>&1 || continue
   for spec in filter:FORWARD:WGKSU_TETHER_FWD nat:PREROUTING:WGKSU_TETHER_PRE nat:POSTROUTING:WGKSU_TETHER_POST; do
     table=${spec%%:*}; pair=${spec#*:}; hook=${pair%:*}; chain=${pair#*:}
-    n=0; while [ "$n" -lt 16 ] && "$ipt" -w -t "$table" -D "$hook" -j "$chain" 2>/dev/null; do n=$((n + 1)); done
-    "$ipt" -w -t "$table" -F "$chain" 2>/dev/null || true
-    "$ipt" -w -t "$table" -X "$chain" 2>/dev/null || true
+    n=0; while [ "$n" -lt 16 ] && "$ipt" -w 3 -t "$table" -D "$hook" -j "$chain" 2>/dev/null; do n=$((n + 1)); done
+    "$ipt" -w 3 -t "$table" -F "$chain" 2>/dev/null || true
+    "$ipt" -w 3 -t "$table" -X "$chain" 2>/dev/null || true
   done
-  n=0; while [ "$n" -lt 16 ] && "$ipt" -w -t nat -D OUTPUT -j WGKSU_DNS 2>/dev/null; do n=$((n + 1)); done
-  n=0; while [ "$n" -lt 16 ] && "$ipt" -w -t nat -D POSTROUTING -j WGKSU_DNS_POST 2>/dev/null; do n=$((n + 1)); done
-  "$ipt" -w -t nat -F WGKSU_DNS 2>/dev/null || true
-  "$ipt" -w -t nat -X WGKSU_DNS 2>/dev/null || true
-  "$ipt" -w -t nat -F WGKSU_DNS_POST 2>/dev/null || true
-  "$ipt" -w -t nat -X WGKSU_DNS_POST 2>/dev/null || true
-  n=0; while [ "$n" -lt 16 ] && "$ipt" -w -t filter -D OUTPUT -j WGKSU_DNS_BLOCK 2>/dev/null; do n=$((n + 1)); done
-  "$ipt" -w -t filter -F WGKSU_DNS_BLOCK 2>/dev/null || true
-  "$ipt" -w -t filter -X WGKSU_DNS_BLOCK 2>/dev/null || true
-  n=0; while [ "$n" -lt 16 ] && "$ipt" -w -t mangle -D POSTROUTING -j WGKSU_MSS 2>/dev/null; do n=$((n + 1)); done
-  "$ipt" -w -t mangle -F WGKSU_MSS 2>/dev/null || true
-  "$ipt" -w -t mangle -X WGKSU_MSS 2>/dev/null || true
+  n=0; while [ "$n" -lt 16 ] && "$ipt" -w 3 -t nat -D OUTPUT -j WGKSU_DNS 2>/dev/null; do n=$((n + 1)); done
+  n=0; while [ "$n" -lt 16 ] && "$ipt" -w 3 -t nat -D POSTROUTING -j WGKSU_DNS_POST 2>/dev/null; do n=$((n + 1)); done
+  "$ipt" -w 3 -t nat -F WGKSU_DNS 2>/dev/null || true
+  "$ipt" -w 3 -t nat -X WGKSU_DNS 2>/dev/null || true
+  "$ipt" -w 3 -t nat -F WGKSU_DNS_POST 2>/dev/null || true
+  "$ipt" -w 3 -t nat -X WGKSU_DNS_POST 2>/dev/null || true
+  n=0; while [ "$n" -lt 16 ] && "$ipt" -w 3 -t filter -D OUTPUT -j WGKSU_DNS_BLOCK 2>/dev/null; do n=$((n + 1)); done
+  "$ipt" -w 3 -t filter -F WGKSU_DNS_BLOCK 2>/dev/null || true
+  "$ipt" -w 3 -t filter -X WGKSU_DNS_BLOCK 2>/dev/null || true
+  n=0; while [ "$n" -lt 16 ] && "$ipt" -w 3 -t mangle -D POSTROUTING -j WGKSU_MSS 2>/dev/null; do n=$((n + 1)); done
+  "$ipt" -w 3 -t mangle -F WGKSU_MSS 2>/dev/null || true
+  "$ipt" -w 3 -t mangle -X WGKSU_MSS 2>/dev/null || true
 done
 nft_mark=/data/adb/wireguard/tether.nft6
 if [ -f "$nft_mark" ] && command -v nft >/dev/null 2>&1; then
@@ -108,7 +110,15 @@ if [ -f "$tether_journal" ]; then
 fi
 rm -f /data/adb/wireguard/tether.active "$tether_journal" "$tether_journal.tmp" /data/adb/wireguard/tether.[46].filter /data/adb/wireguard/tether.[46].nat
 rm -f /data/adb/wireguard/tether6-auto.*
-rm -f /data/adb/wireguard/.dns-pending /data/adb/wireguard/dns.active /data/adb/wireguard/dns.* /data/adb/wireguard/mtu.* /data/adb/wireguard/manual_pause.*
+rm -f /data/adb/wireguard/.dns-pending /data/adb/wireguard/dns.active /data/adb/wireguard/manual_pause.*
+# Remove per-interface runtime state only for interfaces that have an actual
+# config. Broad dns.* / mtu.* globs also match valid config files named
+# `dns.*` or `mtu.*`, which must survive module removal.
+for conf in /data/adb/wireguard/*.conf; do
+  [ -f "$conf" ] || continue
+  iface=$(basename "$conf" .conf)
+  rm -f "/data/adb/wireguard/dns.$iface" "/data/adb/wireguard/mtu.$iface"
+done
 
 # remove fallback binaries (keep configs)
 rm -f /data/adb/wireguard/wg

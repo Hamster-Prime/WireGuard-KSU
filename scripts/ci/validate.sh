@@ -25,6 +25,8 @@ tests/test_tether_auto_prefix.sh
 tests/test_tether_handoff.sh
 scripts/tether6-check.sh
 tests/test_dns_resolution.sh
+tests/test_underlay_poll.sh
+tests/test_uninstall_cleanup.sh
 tests/test_notification.sh
 tests/helpers/busybox
 tests/helpers/mock-settings
@@ -63,6 +65,8 @@ sh tests/test_tether_legacy_cleanup.sh
 sh tests/test_tether_auto_prefix.sh
 sh tests/test_tether_handoff.sh
 sh tests/test_dns_resolution.sh
+sh tests/test_underlay_poll.sh
+sh tests/test_uninstall_cleanup.sh
 mkdir -p dist
 cc -std=c11 -Wall -Wextra -Werror tests/helpers/test-ra-withdraw.c -o dist/test-ra-withdraw
 dist/test-ra-withdraw

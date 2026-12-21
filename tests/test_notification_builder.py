@@ -61,6 +61,7 @@ SOURCES = {
             public static final String CATEGORY_SERVICE="service";
             public static final int VISIBILITY_PUBLIC=1, FOREGROUND_SERVICE_IMMEDIATE=1;
             public PendingIntent contentIntent;
+            public boolean ongoing;
             public final java.util.List<Action> actions = new java.util.ArrayList<>();
             public static class Action {
                 public String title; public PendingIntent intent;
@@ -80,7 +81,7 @@ SOURCES = {
                 public Builder setContentTitle(String x) { return this; }
                 public Builder setContentText(String x) { return this; }
                 public Builder setSubText(String x) { return this; }
-                public Builder setOngoing(boolean x) { return this; }
+                public Builder setOngoing(boolean x) { value.ongoing=x; return this; }
                 public Builder setOnlyAlertOnce(boolean x) { return this; }
                 public Builder setShowWhen(boolean x) { return this; }
                 public Builder setLocalOnly(boolean x) { return this; }
@@ -98,7 +99,7 @@ SOURCES = {
     "android/app/NotificationManager.java": """
         package android.app;
         public class NotificationManager {
-            public static final int IMPORTANCE_DEFAULT=3;
+            public static final int IMPORTANCE_DEFAULT=3, IMPORTANCE_LOW=2;
             public Notification last;
             public void createNotificationChannel(NotificationChannel channel) {}
             public void notify(int id,Notification notification) { last=notification; }
@@ -120,13 +121,13 @@ SOURCES = {
     "android/graphics/Color.java": "package android.graphics; public class Color { public static int parseColor(String value) { return 0; } }",
     "android/text/TextUtils.java": "package android.text; public class TextUtils { public static boolean isEmpty(String value) { return value==null || value.isEmpty(); } }",
     "android/R.java": "package android; public class R { public static class color { public static final int system_accent1_600=1,system_neutral2_500=2; } }",
-    "com/wireguard/ksu/status/R.java": "package com.wireguard.ksu.status; public class R { public static class drawable { public static final int ic_stat_wg=1,ic_stat_wg_off=2; } }",
-    "com/wireguard/ksu/status/OpenPanelActivity.java": "package com.wireguard.ksu.status; public class OpenPanelActivity {}",
-    "com/wireguard/ksu/status/ActionReceiver.java": "package com.wireguard.ksu.status; public class ActionReceiver {}",
+    "io/github/pengdingkang/wireguardksu/status/R.java": "package io.github.pengdingkang.wireguardksu.status; public class R { public static class drawable { public static final int ic_stat_wg=1,ic_stat_wg_off=2; } }",
+    "io/github/pengdingkang/wireguardksu/status/OpenPanelActivity.java": "package io.github.pengdingkang.wireguardksu.status; public class OpenPanelActivity {}",
+    "io/github/pengdingkang/wireguardksu/status/ActionReceiver.java": "package io.github.pengdingkang.wireguardksu.status; public class ActionReceiver {}",
     "NotificationContract.java": """
         import android.app.*;
         import android.content.*;
-        import com.wireguard.ksu.status.*;
+        import io.github.pengdingkang.wireguardksu.status.*;
         import java.util.Locale;
         public class NotificationContract {
             public static void main(String[] args) {
@@ -140,6 +141,8 @@ SOURCES = {
                             StatusNotifier.post(context,state,"wg0","10.0.0.2","fd00::2","1420","10.0.0.1","",blocked);
                             Notification n=context.manager.last;
                             if(n==null || n.contentIntent!=null) throw new AssertionError("Status body must have no click operation: "+state);
+                            boolean running="running".equals(state), busy="starting".equals(state)||"stopping".equals(state);
+                            if(n.ongoing != (running || busy)) throw new AssertionError("Only active/transition notifications should be pinned: "+state);
                             int panels=0;
                             for (Notification.Action action : n.actions) {
                                 PendingIntent pi=action.intent;
@@ -152,7 +155,6 @@ SOURCES = {
                                 } else if(pi.intent.target!=ActionReceiver.class) throw new AssertionError("Unexpected non-panel action");
                             }
                             if(panels!=1) throw new AssertionError("Exactly one panel action must remain: "+state);
-                            boolean busy="starting".equals(state)||"stopping".equals(state);
                             if(n.actions.size()!=(busy?1:2)) throw new AssertionError("Toggle availability changed: "+state);
                             cases++;
                         }
@@ -170,6 +172,6 @@ with tempfile.TemporaryDirectory(prefix="wgksu-notification-contract-") as tmp:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(textwrap.dedent(source), encoding="utf-8")
         java.append(str(file))
-    java.append(str(ROOT / "companion/src/com/wireguard/ksu/status/StatusNotifier.java"))
+    java.append(str(ROOT / "companion/src/io/github/pengdingkang/wireguardksu/status/StatusNotifier.java"))
     subprocess.run(["javac", "-encoding", "UTF-8", "-d", str(root / "classes"), *java], check=True)
     subprocess.run(["java", "-cp", str(root / "classes"), "NotificationContract"], check=True)

@@ -222,5 +222,14 @@
   "btnResumeAuto": "Resume Auto-Tunnel",
   "btnResumeAutoShort": "Resume Auto",
   "btnResumingAuto": "Resuming...",
-  "autoResumedToast": "Auto-Tunnel resumed"
+  "autoResumedToast": "Auto-Tunnel resumed",
+  "wifiModeAlwaysOn": "Always start",
+  "wifiModeAlwaysOff": "Always stop",
+  "wifiHintAlwaysOn": "Keep this tunnel started whenever the device is on Wi-Fi.",
+  "wifiHintAlwaysOff": "Keep this tunnel stopped whenever the device is on Wi-Fi.",
+  "dnsNotOwned": "DNS is controlled by another interface",
+  "autoBlockedWifiAlwaysOn": "The tunnel should be started on Wi-Fi.",
+  "autoBlockedWifiAlwaysOff": "The tunnel should be stopped on Wi-Fi.",
+  "dnsControlledBy": "DNS is controlled by {iface}",
+  "deleteStopFailed": "Could not stop interface; nothing was deleted: "
 }

@@ -129,6 +129,11 @@ KernelSU 下只有检测到已启用、未标记移除且提供 `metamount.sh` �
 模块通知和 Android 通知权限开启时，重启后首次解锁主用户即可自动恢复状态通知。
 即使隧道状态与重启前相同，也不需要手动停止或启动隧道。
 
+状态通知默认关闭，且不会随模块安装。需要时在 Root shell 中运行
+`/data/adb/wireguard/wgksu notification enable`，这会安装可选 companion 并启用通知；
+同时需要允许 Android 通知权限。运行 `notification disable` 可关闭通知（保留 companion），
+`notification status` 可查看设置。启用后，重启并首次解锁主用户时会恢复通知。
+
 切换 Wi-Fi/移动数据后，可在 Root shell 中检查：
 
 ```sh
@@ -146,7 +151,7 @@ KernelSU 下只有检测到已启用、未标记移除且提供 `metamount.sh` �
 
 WebUI 的 **Runtime Log** 显示所有接口共享的运行日志，包含开机启动、路由维护、
 警告和错误。`wg0 up` 表示接口已启动成功，不是错误；日志为空时显示 **No log entries**。
-界面显示最近 50 行，清空操作会清除该文件中所有接口的运行日志。
+界面显示最近 100 行，清空操作会清除该文件中所有接口的运行日志。
 
 为保留已有记录及兼容运行中的脚本，文件路径仍为 `/data/adb/wireguard/error.log`。
 开机启动会将命令的标准输出和标准错误追加到这里；手动执行命令时，输出仍显示在调用
@@ -163,7 +168,7 @@ DNS Endpoint 地址变化单独记录在 `/data/adb/wireguard/reresolve.log`，
 [Interface]
 PrivateKey = YOUR_PRIVATE_KEY
 Address = 10.0.0.2/24
-DNS = 1.1.1.1
+DNS = 10.0.0.1
 MTU = 1420
 
 [Peer]
@@ -172,6 +177,10 @@ Endpoint = server.example.com:51820
 AllowedIPs = 10.0.0.0/24
 PersistentKeepalive = 25
 ```
+
+DNS 服务器必须通过隧道的 `AllowedIPs` 可达。上例路由只覆盖 `10.0.0.0/24`，因此
+DNS 应使用该网段内的地址（例如 `10.0.0.1`），或在 Peer 的 `AllowedIPs` 中添加
+解析器目的地址前缀；不要在该窄路由下使用 `1.1.1.1`。
 
 支持多个配置文件（`wg0.conf`、`wg1.conf` 等），每个文件对应一个接口。
 

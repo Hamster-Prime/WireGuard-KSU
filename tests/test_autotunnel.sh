@@ -164,6 +164,9 @@ case "$obj" in
         def_prio=$(cat "$state/default_prio.${family}" 2>/dev/null || echo 22000)
         if [ -n "$def_tbl" ]; then
           printf '30040:\tfrom all fwmark 0x0/0xffff iif lo uidrange 10161-10161 unreachable\n'
+          if [ "$def_prio" = 31000 ]; then
+            printf '22000:\tfrom all fwmark 0x0/0xffff iif lo lookup stale_wifi_table\n'
+          fi
           printf '%s:\tfrom all fwmark 0x0/0xffff iif lo lookup %s\n' "$def_prio" "$def_tbl"
         fi
         ;;
@@ -494,13 +497,13 @@ echo "9. Watcher retries a transient start failure on unchanged SIM 1, without h
 rm -f "$test_data/manual_pause.wg0"
 : > "$test_state/fail-setconf"
 : > "$wg_log_file"
-# Advance only the watcher's sleep without real 30-second waits; its workers
+# Advance only the watcher's 10-second sleep without real waits; its workers
 # still execute the unmodified CLI via WGKSU_SELF. Bound the test in ticks.
 watch_runner="$test_tmp/test-watch"
 cat > "$watch_runner" <<'EOF'
 watch_tick=0
 sleep() {
-  [ "$1" = 3 ] || { command sleep "$@"; return; }
+  [ "$1" = 10 ] || { command sleep "$@"; return; }
   watch_tick=$((watch_tick + 1))
   case "$watch_tick" in
     1)
@@ -508,15 +511,15 @@ sleep() {
       [ ! -f "$WGKSU_TEST_STATE/ifaces/wg0.exists" ] || exit 1
       rm -f "$WGKSU_TEST_STATE/fail-setconf"
       ;;
-    5)
+    2)
       [ "$(grep -c '^wg setconf wg0 ' "$WGKSU_TEST_WG_LOG")" = 1 ] || exit 1
       : > "$wg_data/manual_pause.wg0"
       ;;
-    13)
+    4)
       [ ! -f "$WGKSU_TEST_STATE/ifaces/wg0.exists" ] || exit 1
       rm -f "$wg_data/manual_pause.wg0"
       ;;
-    21)
+    7)
       [ "$(grep -c '^wg setconf wg0 ' "$WGKSU_TEST_WG_LOG")" = 2 ] || exit 1
       [ -f "$WGKSU_TEST_STATE/ifaces/wg0.up" ] || exit 1
       exit 0
@@ -527,4 +530,47 @@ EOF
 cat "$test_wgksu" >> "$watch_runner"
 WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4 run_wgksu auto-tunnel-watch ||
   fail "failed to reconcile unchanged network with bounded retry and manual pause"
+
+echo "10. always_on/off watcher decisions do not depend on Wi-Fi SSID visibility"
+cat > "$test_data/autotunnel.wg0" <<'EOF'
+AUTOTUNNEL_ENABLED=1
+WIFI_MODE=always_on
+MOBILE_SIM1=ignore
+MOBILE_SIM2=ignore
+EOF
+watch_runner="$test_tmp/test-watch-no-ssid"
+cat > "$watch_runner" <<'EOF'
+watch_tick=0
+sleep() {
+  [ "$1" = 10 ] || { command sleep "$@"; return; }
+  watch_tick=$((watch_tick + 1))
+  if [ "$watch_tick" -ge 2 ]; then
+    [ -f "$WGKSU_TEST_STATE/ifaces/wg0.up" ] || exit 1
+    exit 0
+  fi
+}
+EOF
+cat "$test_wgksu" >> "$watch_runner"
+WGKSU_TEST_TRANSPORT=wifi run_wgksu auto-tunnel-watch || fail "always_on was blocked when Android hid the Wi-Fi SSID"
+run_wgksu stop wg0 >/dev/null
+rm -f "$test_data/manual_pause.wg0" "$test_data/autotunnel.wg0"
+WGKSU_TEST_TRANSPORT=wifi run_wgksu start wg0 >/dev/null
+cat > "$test_data/autotunnel.wg0" <<'EOF'
+AUTOTUNNEL_ENABLED=1
+WIFI_MODE=always_off
+MOBILE_SIM1=ignore
+MOBILE_SIM2=ignore
+EOF
+watch_runner="$test_tmp/test-watch-always-off"
+cat > "$watch_runner" <<'EOF'
+watch_tick=0
+sleep() {
+  [ "$1" = 10 ] || { command sleep "$@"; return; }
+  [ ! -f "$WGKSU_TEST_STATE/ifaces/wg0.up" ] || exit 1
+  exit 0
+}
+EOF
+cat "$test_wgksu" >> "$watch_runner"
+WGKSU_TEST_TRANSPORT=wifi run_wgksu auto-tunnel-watch || fail "always_off was blocked when Android hid the Wi-Fi SSID"
+run_wgksu stop wg0 >/dev/null
 echo "all auto-tunnel and Wi-Fi->Mobile switch tests passed"

@@ -36,7 +36,9 @@ fail() {
 
 mkdir -p "$test_data" "$test_module/companion" "$test_bin" "$test_state/ifaces" "$test_notif_dir"
 cp -R "$repo_dir/translations" "$test_module/"
-cp "$repo_dir/companion/wgksu-status.apk" "$test_module/companion/wgksu-status.apk"
+# The APK is built at package time, not committed. A nonempty fixture is
+# sufficient here because these shell tests validate install/update plumbing.
+printf 'test companion APK fixture\n' > "$test_module/companion/wgksu-status.apk"
 cp "$repo_dir/tests/helpers/busybox" "$test_bin/busybox"
 chmod 755 "$test_bin/busybox"
 
@@ -122,7 +124,11 @@ case "$obj" in
     mf="$state/routes${family}.main"
     case "$act" in
       show)
-        if [ "${1:-}" = "table" ] && [ "${2:-}" = "wlan0" ]; then
+        if [ "$family" = "6" ] && [ "${1:-}" = "table" ] && [ "${2:-}" = "main" ] &&
+            [ "${3:-}" = "::/0" ]; then
+          # Kernel's IPv6 default isn't in main (it is in Android's net table).
+          exit 0
+        elif [ "${1:-}" = "table" ] && [ "${2:-}" = "wlan0" ]; then
           [ "$family" = "4" ] && printf 'default via 192.168.1.1 dev wlan0\n'
           [ "$family" = "6" ] && printf 'default via fe80::1 dev wlan0\n'
         elif [ "${1:-}" = "table" ] && [ "${2:-}" = "main" ]; then
@@ -171,12 +177,17 @@ case "$1" in
     fi
     case "$2" in
       me.weishu.kernelsu) [ "${WGKSU_TEST_PM_HIDE_MANAGER:-0}" != 1 ] || exit 1; echo "package:/data/app/me.weishu.kernelsu/base.apk"; exit 0 ;;
-      com.wireguard.ksu.status) [ -f "$state/companion.installed" ] && echo "package:/data/app/com.wireguard.ksu.status/base.apk" && exit 0; exit 1 ;;
+      com.wireguard.ksu.status) [ -f "$state/legacy-companion.installed" ] && echo "package:/data/app/com.wireguard.ksu.status/base.apk" && exit 0; exit 1 ;;
+      io.github.pengdingkang.wireguardksu.status) [ -f "$state/companion.installed" ] && echo "package:/data/app/io.github.pengdingkang.wireguardksu.status/base.apk" && exit 0; exit 1 ;;
       *) exit 1 ;;
     esac
     ;;
   install)
     : > "$state/companion.installed"
+    exit 0
+    ;;
+  uninstall)
+    [ "$2" != com.wireguard.ksu.status ] || rm -f "$state/legacy-companion.installed"
     exit 0
     ;;
   grant) exit 0 ;;
@@ -320,11 +331,23 @@ Endpoint = 198.51.100.10:51820
 AllowedIPs = 0.0.0.0/0, ::/0
 EOF
 
+# Model Android's existing underlay default route; full-tunnel AllowedIPs must
+# be represented by split /1 routes rather than replacing that route.
+printf 'default via 192.168.1.1 dev wlan0\n' > "$test_state/routes4.main"
+printf 'default via fe80::1 dev wlan0\n' > "$test_state/routes6.main"
+
 echo "1. Starting wg0 auto-installs companion APK, grants POST_NOTIFICATIONS, and broadcasts running state"
 run_wgksu start wg0 >/dev/null
+[ "$(run_wgksu notification status)" = "0" ] || fail "notifications should default to disabled"
+[ ! -f "$test_state/companion.installed" ] || fail "default-disabled notifications installed companion"
+touch "$test_state/legacy-companion.installed"
+run_wgksu notification enable
+grep -q 'com.wireguard.ksu.status.CANCEL' "$test_state/am.log" || fail "legacy notification was not cancelled"
+grep -q '^pm uninstall com.wireguard.ksu.status$' "$test_state/pm.log" || fail "legacy companion was not uninstalled"
+[ ! -f "$test_state/legacy-companion.installed" ] || fail "legacy companion mock remains installed"
 grep -q 'pm install -r -g .*wgksu-status.apk' "$test_state/pm.log" || fail "companion APK was not auto-installed"
-grep -q 'pm grant com.wireguard.ksu.status android.permission.POST_NOTIFICATIONS' "$test_state/pm.log" || fail "POST_NOTIFICATIONS not granted"
-grep -q 'com.wireguard.ksu.status.UPDATE.*--es state running.*--es iface wg0.*--es ip4 10.10.10.4.*--es ip6 fd42::2.*--es dns 10.10.10.1' "$test_state/am.log" || fail "missing running notification broadcast: $(cat "$test_state/am.log")"
+grep -q 'pm grant io.github.pengdingkang.wireguardksu.status android.permission.POST_NOTIFICATIONS' "$test_state/pm.log" || fail "POST_NOTIFICATIONS not granted"
+grep -q 'io.github.pengdingkang.wireguardksu.status.UPDATE.*--es state running.*--es iface wg0.*--es ip4 10.10.10.4.*--es ip6 fd42::2.*--es dns 10.10.10.1' "$test_state/am.log" || fail "missing running notification broadcast: $(cat "$test_state/am.log")"
 
 echo "1b. Companion updates with the same APK length are detected by content"
 install_count=$(grep -c '^pm install' "$test_state/pm.log")
@@ -390,7 +413,7 @@ echo "2. Notification one-tap STOP stops wg0 and updates notification to stopped
 printf 'stop\n' > "$test_notif_dir/action.req"
 run_wgksu notif-handle
 [ ! -f "$test_state/ifaces/wg0.up" ] || fail "one-tap stop did not stop wg0"
-grep -q 'com.wireguard.ksu.status.UPDATE.*--es state stopped' "$test_state/am.log" || fail "missing stopped broadcast after one-tap stop"
+grep -q 'io.github.pengdingkang.wireguardksu.status.UPDATE.*--es state stopped' "$test_state/am.log" || fail "missing stopped broadcast after one-tap stop"
 
 echo "3. Notification one-tap START on blacklisted Wi-Fi refuses start and sends Toast explanation"
 cat > "$test_data/autotunnel.wg0" <<'EOF'
@@ -413,7 +436,7 @@ printf 'stop\n' > "$test_notif_dir/action.req"
 WGKSU_TEST_WIFI_SSID="Coffee_Guest" run_wgksu notif-handle
 [ ! -f "$test_state/ifaces/wg0.up" ] || fail "notification stop did not stop wg0"
 [ -f "$test_data/manual_pause.wg0" ] || fail "notification stop did not set manual_pause.wg0"
-grep -q 'com.wireguard.ksu.status.UPDATE.*--es state paused' "$test_state/am.log" || fail "notification did not broadcast paused state: $(cat "$test_state/am.log")"
+grep -q 'io.github.pengdingkang.wireguardksu.status.UPDATE.*--es state paused' "$test_state/am.log" || fail "notification did not broadcast paused state: $(cat "$test_state/am.log")"
 : > "$test_state/am.log"
 printf 'resume-auto\n' > "$test_notif_dir/action.req"
 WGKSU_TEST_WIFI_SSID="Home_5G" run_wgksu notif-handle
@@ -645,7 +668,7 @@ wait_for_notification '--es state stopped.*--es net 移动数据'
 
 run_wgksu notification disable
 [ "$(run_wgksu notification status)" = "0" ] || fail "notification status should be 0"
-grep -q 'com.wireguard.ksu.status.CANCEL' "$test_state/am.log" || fail "disabling notification did not broadcast CANCEL"
+grep -q 'io.github.pengdingkang.wireguardksu.status.CANCEL' "$test_state/am.log" || fail "disabling notification did not broadcast CANCEL"
 : > "$test_state/am.log"
 printf 'wifi\n' > "$test_state/transport"
 wait_for_daemon_shutdown

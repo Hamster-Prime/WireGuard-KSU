@@ -124,9 +124,13 @@ The notification checks network and interface state independently. “Network”
 the underlay network detected by Android, and “Connected” means the tunnel interface
 is up. Check access to a resource routed through the tunnel to verify forwarding.
 
-With module and Android notifications enabled, the status notification returns
-after the primary user's first unlock following a reboot. An unchanged tunnel
-does not need to be restarted.
+Status notifications are opt-in and off by default. Run
+`/data/adb/wireguard/wgksu notification enable` to install the optional companion
+and enable them; Android notification permission must also be allowed. Use
+`notification disable` to stop notifications (the companion app is retained), or
+`notification status` to inspect the saved preference. After opt-in, the status
+notification returns after the primary user's first unlock following a reboot.
+An unchanged tunnel does not need to be restarted.
 
 After switching Wi-Fi/mobile data, run these commands in a root shell:
 
@@ -145,7 +149,7 @@ only reads state and refreshes the notification.
 ### Logs
 
 The WebUI **Runtime Log** shows a shared log for all interfaces, including boot startup, route maintenance, warnings, and errors. `wg0 up` indicates a successful interface start, not an error. When there are no entries, the UI shows **No log entries**.
-The UI displays the latest 50 lines. Clearing the log removes runtime entries for all interfaces.
+The UI displays the latest 100 lines. Clearing the log removes runtime entries for all interfaces.
 
 To preserve existing entries and compatibility with running scripts, the log path remains `/data/adb/wireguard/error.log`.
 Boot startup appends command stdout and stderr to this file. Commands run manually still print to the invoking terminal or WebUI; only explicitly logged messages are written to the runtime log.
@@ -161,7 +165,7 @@ Configuration files are stored in `/data/adb/wireguard/` and use the standard Wi
 [Interface]
 PrivateKey = YOUR_PRIVATE_KEY
 Address = 10.0.0.2/24
-DNS = 1.1.1.1
+DNS = 10.0.0.1
 MTU = 1420
 
 [Peer]
@@ -170,6 +174,11 @@ Endpoint = server.example.com:51820
 AllowedIPs = 10.0.0.0/24
 PersistentKeepalive = 25
 ```
+
+The DNS server must be reachable through the tunnel's `AllowedIPs`. The example
+route above only covers `10.0.0.0/24`, so either use a DNS address within that
+network (for example `10.0.0.1`) or add the resolver's destination prefix to the
+peer's `AllowedIPs`; do not use `1.1.1.1` with that narrow route.
 
 Multiple configuration files are supported (`wg0.conf`, `wg1.conf`, and so on); each file corresponds to one interface.
 

@@ -12,6 +12,7 @@ package_list=$(mktemp)
 
 cleanup() {
   rm -f "$package_list"
+  rm -f "${package_list}.apk"
 }
 trap cleanup 0 1 2 15
 
@@ -48,11 +49,26 @@ for required_path in $required_paths; do
     echo "Missing package entry: $required_path" >&2
     exit 1
   fi
-  if ! unzip -p "$package_path" "$required_path" | cmp -s - "$required_path"; then
+  if [ "$required_path" != companion/wgksu-status.apk ] &&
+      ! unzip -p "$package_path" "$required_path" | cmp -s - "$required_path"; then
     echo "Package entry differs from source: $required_path" >&2
     exit 1
   fi
 done
+
+# The companion is generated during packaging, so compare its APK container
+# structure rather than against a checked-in binary. This ensures the module
+# contains a complete Android package without retaining generated artifacts.
+unzip -p "$package_path" companion/wgksu-status.apk > "${package_list}.apk"
+unzip -tq "${package_list}.apk"
+apk_entries=$(unzip -Z -1 "${package_list}.apk")
+for apk_entry in AndroidManifest.xml classes.dex resources.arsc; do
+  if ! printf '%s\n' "$apk_entries" | grep -Fxq "$apk_entry"; then
+    echo "Companion APK is missing $apk_entry" >&2
+    exit 1
+  fi
+done
+rm -f "${package_list}.apk"
 
 # Catch accidental reintroduction of two separate language runtimes.
 if [ "$(unzip -p "$package_path" wgksu-policy | wc -c)" -gt 131072 ] ||

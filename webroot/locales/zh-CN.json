@@ -222,5 +222,14 @@
   "btnResumeAuto": "恢复自动启停",
   "btnResumeAutoShort": "恢复自动",
   "btnResumingAuto": "正在恢复…",
-  "autoResumedToast": "已恢复网络自动启停"
+  "autoResumedToast": "已恢复网络自动启停",
+  "wifiModeAlwaysOn": "始终启动",
+  "wifiModeAlwaysOff": "始终停止",
+  "wifiHintAlwaysOn": "设备连接 Wi-Fi 时始终保持此隧道启动。",
+  "wifiHintAlwaysOff": "设备连接 Wi-Fi 时始终保持此隧道停止。",
+  "dnsNotOwned": "DNS 当前由其他接口接管",
+  "autoBlockedWifiAlwaysOn": "Wi-Fi 下应自动启动隧道。",
+  "autoBlockedWifiAlwaysOff": "Wi-Fi 下应自动停止隧道。",
+  "dnsControlledBy": "DNS 当前由 {iface} 接管",
+  "deleteStopFailed": "无法停止接口，未删除任何文件："
 }
