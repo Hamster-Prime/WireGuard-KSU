@@ -3,6 +3,8 @@
 set -eu
 
 repo_dir=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+# Run product scripts under the shell being tested (defaults to sh).
+test_shell=${WGKSU_TEST_SHELL:-sh}
 test_tmp=$(mktemp -d)
 test_data="$test_tmp/data"
 test_module="$test_tmp/modules/WireGuard-KSU"
@@ -255,7 +257,7 @@ run_wgksu() {
     WGKSU_TEST_WIFI_SSID="${WGKSU_TEST_WIFI_SSID:-}" \
     WGKSU_TEST_ACTIVE_SUB="${WGKSU_TEST_ACTIVE_SUB:-4}" \
     WGKSU_TEST_REQUIRE_ONLINK="${WGKSU_TEST_REQUIRE_ONLINK:-0}" \
-    sh "${watch_runner:-$test_wgksu}" "$@"
+    "$test_shell" "${watch_runner:-$test_wgksu}" "$@"
 }
 
 cat > "$test_data/wg0.conf" <<'EOF'
@@ -502,9 +504,12 @@ rm -f "$test_data/manual_pause.wg0"
 watch_runner="$test_tmp/test-watch"
 cat > "$watch_runner" <<'EOF'
 watch_tick=0
+watch_now=1000
+date() { echo "$watch_now"; }
 sleep() {
   [ "$1" = 10 ] || { command sleep "$@"; return; }
   watch_tick=$((watch_tick + 1))
+  watch_now=$((watch_now + $1))
   case "$watch_tick" in
     1)
       [ "$(grep -c '^wg setconf wg0 ' "$WGKSU_TEST_WG_LOG")" = 1 ] || exit 1
@@ -527,7 +532,7 @@ sleep() {
   esac
 }
 EOF
-cat "$test_wgksu" >> "$watch_runner"
+awk '$0 == "case \"$1\" in" { print "supervisor_wait() { sleep \"$1\"; }" } { print }' "$test_wgksu" >> "$watch_runner"
 WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4 run_wgksu auto-tunnel-watch ||
   fail "failed to reconcile unchanged network with bounded retry and manual pause"
 
@@ -541,16 +546,19 @@ EOF
 watch_runner="$test_tmp/test-watch-no-ssid"
 cat > "$watch_runner" <<'EOF'
 watch_tick=0
+watch_now=1000
+date() { echo "$watch_now"; }
 sleep() {
   [ "$1" = 10 ] || { command sleep "$@"; return; }
   watch_tick=$((watch_tick + 1))
+  watch_now=$((watch_now + $1))
   if [ "$watch_tick" -ge 2 ]; then
     [ -f "$WGKSU_TEST_STATE/ifaces/wg0.up" ] || exit 1
     exit 0
   fi
 }
 EOF
-cat "$test_wgksu" >> "$watch_runner"
+awk '$0 == "case \"$1\" in" { print "supervisor_wait() { sleep \"$1\"; }" } { print }' "$test_wgksu" >> "$watch_runner"
 WGKSU_TEST_TRANSPORT=wifi run_wgksu auto-tunnel-watch || fail "always_on was blocked when Android hid the Wi-Fi SSID"
 run_wgksu stop wg0 >/dev/null
 rm -f "$test_data/manual_pause.wg0" "$test_data/autotunnel.wg0"
@@ -564,13 +572,16 @@ EOF
 watch_runner="$test_tmp/test-watch-always-off"
 cat > "$watch_runner" <<'EOF'
 watch_tick=0
+watch_now=1000
+date() { echo "$watch_now"; }
 sleep() {
   [ "$1" = 10 ] || { command sleep "$@"; return; }
+  watch_now=$((watch_now + $1))
   [ ! -f "$WGKSU_TEST_STATE/ifaces/wg0.up" ] || exit 1
   exit 0
 }
 EOF
-cat "$test_wgksu" >> "$watch_runner"
+awk '$0 == "case \"$1\" in" { print "supervisor_wait() { sleep \"$1\"; }" } { print }' "$test_wgksu" >> "$watch_runner"
 WGKSU_TEST_TRANSPORT=wifi run_wgksu auto-tunnel-watch || fail "always_off was blocked when Android hid the Wi-Fi SSID"
 run_wgksu stop wg0 >/dev/null
 echo "all auto-tunnel and Wi-Fi->Mobile switch tests passed"

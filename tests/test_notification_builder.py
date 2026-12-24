@@ -10,6 +10,7 @@ import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
+    "android/content/pm/PackageManager.java": "package android.content.pm; public class PackageManager { public static final int PERMISSION_GRANTED=0; }",
     "android/content/Context.java": """
         package android.content;
         public class Context {
@@ -17,7 +18,10 @@ SOURCES = {
             public static final int MODE_PRIVATE = 0;
             public final android.app.NotificationManager manager = new android.app.NotificationManager();
             public Object getSystemService(String name) { return manager; }
+            public Context getApplicationContext() { return this; }
             public java.io.File getFilesDir() { return new java.io.File(System.getProperty("java.io.tmpdir")); }
+            public int permission=0;
+            public int checkSelfPermission(String name) { return permission; }
             public int getColor(int id) { return id; }
             public SharedPreferences getSharedPreferences(String name, int mode) { return new SharedPreferences(); }
         }
@@ -25,10 +29,14 @@ SOURCES = {
     "android/content/Intent.java": """
         package android.content;
         public class Intent {
+            public static final String ACTION_MY_PACKAGE_REPLACED = "android.intent.action.MY_PACKAGE_REPLACED";
             public static final int FLAG_ACTIVITY_NEW_TASK = 0x10000000, FLAG_ACTIVITY_CLEAR_TOP = 0x04000000;
             public final Class<?> target; public String action; public int flags;
             public Intent(Context context, Class<?> cls) { target = cls; }
             public Intent setAction(String value) { action = value; return this; }
+            public String getAction() { return action; }
+            public String protocol;
+            public String getStringExtra(String key) { return "result_protocol".equals(key) ? protocol : null; }
             public Intent addFlags(int value) { flags |= value; return this; }
         }
     """,
@@ -39,6 +47,7 @@ SOURCES = {
             public Editor edit() { return new Editor(); }
             public static class Editor {
                 public Editor putString(String key, String value) { return this; }
+                public Editor clear() { return this; }
                 public void apply() {}
             }
         }
@@ -60,8 +69,9 @@ SOURCES = {
         public class Notification {
             public static final String CATEGORY_SERVICE="service";
             public static final int VISIBILITY_PUBLIC=1, FOREGROUND_SERVICE_IMMEDIATE=1;
-            public PendingIntent contentIntent;
+            public PendingIntent contentIntent, deleteIntent;
             public boolean ongoing;
+            public String channelId;
             public final java.util.List<Action> actions = new java.util.ArrayList<>();
             public static class Action {
                 public String title; public PendingIntent intent;
@@ -74,8 +84,9 @@ SOURCES = {
             public static class BigTextStyle { public BigTextStyle bigText(String text) { return this; } }
             public static class Builder {
                 final Notification value = new Notification();
-                public Builder(Context c,String channel) {}
+                public Builder(Context c,String channel) { value.channelId=channel; }
                 public Builder setContentIntent(PendingIntent intent) { value.contentIntent=intent; return this; }
+                public Builder setDeleteIntent(PendingIntent intent) { value.deleteIntent=intent; return this; }
                 public Builder addAction(Action action) { value.actions.add(action); return this; }
                 public Builder setSmallIcon(int x) { return this; }
                 public Builder setContentTitle(String x) { return this; }
@@ -99,9 +110,21 @@ SOURCES = {
     "android/app/NotificationManager.java": """
         package android.app;
         public class NotificationManager {
-            public static final int IMPORTANCE_DEFAULT=3, IMPORTANCE_LOW=2;
+            public static final String ACTION_APP_BLOCK_STATE_CHANGED="android.app.action.APP_BLOCK_STATE_CHANGED";
+            public static final String ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED="android.app.action.NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED";
+            public static final int IMPORTANCE_DEFAULT=3, IMPORTANCE_LOW=2, IMPORTANCE_NONE=0;
             public Notification last;
-            public void createNotificationChannel(NotificationChannel channel) {}
+            public NotificationChannel lastChannel;
+            public boolean enabled=true;
+            public final java.util.Set<String> deleted=new java.util.HashSet<>();
+            public int creates, deletes;
+            public NotificationChannel legacy;
+            public void createNotificationChannel(NotificationChannel channel) { creates++; lastChannel=channel; }
+            public void deleteNotificationChannel(String id) { deletes++; deleted.add(id); legacy=null; }
+            public NotificationChannel getNotificationChannel(String id) {
+                return "wgksu_status_v1".equals(id) ? legacy : lastChannel;
+            }
+            public boolean areNotificationsEnabled() { return enabled; }
             public void notify(int id,Notification notification) { last=notification; }
             public void cancel(int id) { last=null; }
         }
@@ -109,17 +132,34 @@ SOURCES = {
     "android/app/NotificationChannel.java": """
         package android.app;
         public class NotificationChannel {
-            public NotificationChannel(String id,String name,int importance) {}
+            public static final int IMPORTANCE_DEFAULT=3, IMPORTANCE_LOW=2;
+            public final String id; public final int importance; private CharSequence name;
+            public NotificationChannel(String id,String name,int importance) { this.id=id; this.name=name; this.importance=importance; }
+            public CharSequence getName() { return name; }
+            public void setName(CharSequence name) { this.name=name; }
+            public int getImportance() { return importance; }
+            public Object getSound() { return null; }
+            public Object getAudioAttributes() { return null; }
+            public boolean shouldVibrate() { return false; }
+            public long[] getVibrationPattern() { return null; }
+            public boolean shouldShowLights() { return false; }
+            public int getLightColor() { return 0; }
+            public boolean canShowBadge() { return false; }
+            public int getLockscreenVisibility() { return Notification.VISIBILITY_PUBLIC; }
             public void setSound(Object value,Object attrs) {}
             public void enableVibration(boolean value) {}
+            public void setVibrationPattern(long[] value) {}
             public void enableLights(boolean value) {}
+            public void setLightColor(int value) {}
             public void setShowBadge(boolean value) {}
             public void setLockscreenVisibility(int value) {}
         }
     """,
     "android/os/Build.java": "package android.os; public class Build { public static class VERSION { public static int SDK_INT=35; } }",
     "android/graphics/Color.java": "package android.graphics; public class Color { public static int parseColor(String value) { return 0; } }",
-    "android/text/TextUtils.java": "package android.text; public class TextUtils { public static boolean isEmpty(String value) { return value==null || value.isEmpty(); } }",
+    "android/text/TextUtils.java": "package android.text; public class TextUtils { public static boolean equals(CharSequence a,CharSequence b) { return java.util.Objects.equals(a,b); } public static boolean isEmpty(String value) { return value==null || value.isEmpty(); } }",
+    "android/content/BroadcastReceiver.java": "package android.content; public abstract class BroadcastReceiver { public abstract void onReceive(Context context, Intent intent); public boolean isOrderedBroadcast() { return true; } public int result; public void setResultCode(int code) { result=code; } }",
+    "android/widget/Toast.java": "package android.widget; import android.content.Context; public class Toast { public static final int LENGTH_LONG=1; public static Toast makeText(Context c,String text,int duration) { return new Toast(); } public void show() {} }",
     "android/R.java": "package android; public class R { public static class color { public static final int system_accent1_600=1,system_neutral2_500=2; } }",
     "io/github/pengdingkang/wireguardksu/status/R.java": "package io.github.pengdingkang.wireguardksu.status; public class R { public static class drawable { public static final int ic_stat_wg=1,ic_stat_wg_off=2; } }",
     "io/github/pengdingkang/wireguardksu/status/OpenPanelActivity.java": "package io.github.pengdingkang.wireguardksu.status; public class OpenPanelActivity {}",
@@ -130,7 +170,7 @@ SOURCES = {
         import io.github.pengdingkang.wireguardksu.status.*;
         import java.util.Locale;
         public class NotificationContract {
-            public static void main(String[] args) {
+            public static void main(String[] args) throws Exception {
                 int cases=0;
                 for (int sdk : new int[]{28,31,35}) for (String lang : new String[]{"zh","en","ru"})
                     for (String state : new String[]{"running","stopped","starting","stopping","paused"})
@@ -138,9 +178,19 @@ SOURCES = {
                             android.os.Build.VERSION.SDK_INT=sdk;
                             Locale.setDefault(new Locale(lang));
                             Context context=new Context();
-                            StatusNotifier.post(context,state,"wg0","10.0.0.2","fd00::2","1420","10.0.0.1","",blocked);
+                            int result=StatusNotifier.post(context,state,"wg0","10.0.0.2","fd00::2","1420","10.0.0.1","",blocked);
                             Notification n=context.manager.last;
+                            if(result!=StatusNotifier.RESULT_POSTED) throw new AssertionError("Posted status must be acknowledged: "+state);
+                            if(!context.manager.deleted.contains("wgksu_status_v1")) throw new AssertionError("Legacy low-importance channel must be removed");
+                            if(n.deleteIntent==null || n.deleteIntent.activity || n.deleteIntent.intent.target!=ActionReceiver.class ||
+                                    !StatusNotifier.ACTION_DISMISSED.equals(n.deleteIntent.intent.action) ||
+                                    (n.deleteIntent.flags & PendingIntent.FLAG_IMMUTABLE)==0)
+                                throw new AssertionError("Dismissal must notify the immutable ActionReceiver callback: "+state);
                             if(n==null || n.contentIntent!=null) throw new AssertionError("Status body must have no click operation: "+state);
+                            if(!"wgksu_status_v2".equals(n.channelId) || context.manager.lastChannel==null ||
+                                    !"wgksu_status_v2".equals(context.manager.lastChannel.id) ||
+                                    context.manager.lastChannel.importance!=NotificationManager.IMPORTANCE_DEFAULT)
+                                throw new AssertionError("Status channel must remain visible after upgrading old low-importance channel");
                             boolean running="running".equals(state), busy="starting".equals(state)||"stopping".equals(state);
                             if(n.ongoing != (running || busy)) throw new AssertionError("Only active/transition notifications should be pinned: "+state);
                             int panels=0;
@@ -158,11 +208,74 @@ SOURCES = {
                             if(n.actions.size()!=(busy?1:2)) throw new AssertionError("Toggle availability changed: "+state);
                             cases++;
                         }
+                Context migrated=new Context();
+                migrated.manager.legacy=new NotificationChannel("wgksu_status_v1","old",NotificationManager.IMPORTANCE_LOW);
+                for(int tick=0;tick<3;tick++)
+                    StatusNotifier.post(migrated,"running","wg0","","","","","","");
+                if(migrated.manager.creates!=1 || migrated.manager.deletes!=1 ||
+                        migrated.manager.lastChannel.importance!=NotificationManager.IMPORTANCE_DEFAULT)
+                    throw new AssertionError("Channel migration repeated after v2 was ready");
+                Context renamed=new Context();
+                NotificationChannel original=new NotificationChannel(StatusNotifier.CHANNEL_ID,"Old name",NotificationManager.IMPORTANCE_NONE);
+                renamed.manager.lastChannel=original;
+                int updates=0;
+                for(String language : new String[]{"en","zh","ru"}) {
+                    Locale.setDefault(Locale.forLanguageTag(language));
+                    String name="en".equals(language)?"WireGuard Status":"zh".equals(language)?"WireGuard 运行状态":"Статус WireGuard";
+                    updates++;
+                    for(int repeat=0;repeat<2;repeat++) {
+                        int result=StatusNotifier.post(renamed,"running","wg0","","","","","","");
+                        if(renamed.manager.creates!=updates || renamed.manager.deletes!=0 ||
+                                renamed.manager.lastChannel!=original || !name.equals(original.getName()) ||
+                                result!=StatusNotifier.RESULT_USER_BLOCKED)
+                            throw new AssertionError("Unexpected channel update for "+language);
+                    }
+                }
+                Context blockedContext=new Context();
+                blockedContext.manager.enabled=false;
+                blockedContext.permission=-1;
+                if(StatusNotifier.post(blockedContext,"running","wg0","10.0.0.2","","1420","","","")!=StatusNotifier.RESULT_BLOCKED)
+                    throw new AssertionError("Revoked notification permission must be reported to wgksu");
+
+                StatusReceiver receiver=new StatusReceiver();
+                Intent update=new Intent(blockedContext,StatusReceiver.class).setAction(StatusNotifier.ACTION_UPDATE);
+                blockedContext.permission=0;
+                receiver.onReceive(blockedContext,update);
+                if(receiver.result!=7136) throw new AssertionError("Legacy shell needs combined blocked code");
+                update.protocol="2";
+                receiver.onReceive(blockedContext,update);
+                if(receiver.result!=7137) throw new AssertionError("App block was treated as revocation");
+                blockedContext.manager.enabled=true;
+                blockedContext.manager.lastChannel=new NotificationChannel(StatusNotifier.CHANNEL_ID,"status",0);
+                receiver.onReceive(blockedContext,update);
+                if(receiver.result!=7137) throw new AssertionError("Channel block was treated as revocation");
+                Context lifecycle=new Context();
+                java.io.File actionFile=new java.io.File(lifecycle.getFilesDir(),"action.req");
+                actionFile.delete();
+                receiver.onReceive(lifecycle,new Intent(lifecycle,StatusReceiver.class).setAction(Intent.ACTION_MY_PACKAGE_REPLACED));
+                if(!actionFile.isFile() || !new String(java.nio.file.Files.readAllBytes(actionFile.toPath()),java.nio.charset.StandardCharsets.UTF_8).startsWith("resync\\n"))
+                    throw new AssertionError("Package replacement did not enqueue a status resync");
+                actionFile.delete();
+                receiver.onReceive(lifecycle,new Intent(lifecycle,StatusReceiver.class).setAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED));
+                if(!actionFile.isFile() || !new String(java.nio.file.Files.readAllBytes(actionFile.toPath()),java.nio.charset.StandardCharsets.UTF_8).startsWith("resync\\n"))
+                    throw new AssertionError("Unblocked app did not enqueue a status resync");
+                actionFile.delete();
+                lifecycle.manager.enabled=false;
+                receiver.onReceive(lifecycle,new Intent(lifecycle,StatusReceiver.class).setAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED));
+                if(actionFile.exists()) throw new AssertionError("Blocked channel incorrectly enqueued an unblocking resync");
                 System.out.println("Notification body/action contract passed: "+cases+" cases");
             }
         }
     """,
 }
+
+manifest = (ROOT / "companion/AndroidManifest.xml").read_text(encoding="utf-8")
+for action in (
+    "android.app.action.APP_BLOCK_STATE_CHANGED",
+    "android.app.action.NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED",
+):
+    if action not in manifest:
+        raise AssertionError(f"Missing system receiver registration: {action}")
 
 with tempfile.TemporaryDirectory(prefix="wgksu-notification-contract-") as tmp:
     root = Path(tmp)
@@ -173,5 +286,6 @@ with tempfile.TemporaryDirectory(prefix="wgksu-notification-contract-") as tmp:
         file.write_text(textwrap.dedent(source), encoding="utf-8")
         java.append(str(file))
     java.append(str(ROOT / "companion/src/io/github/pengdingkang/wireguardksu/status/StatusNotifier.java"))
+    java.append(str(ROOT / "companion/src/io/github/pengdingkang/wireguardksu/status/StatusReceiver.java"))
     subprocess.run(["javac", "-encoding", "UTF-8", "-d", str(root / "classes"), *java], check=True)
     subprocess.run(["java", "-cp", str(root / "classes"), "NotificationContract"], check=True)

@@ -3,6 +3,8 @@
 set -eu
 
 repo_dir=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+# Run product scripts under the shell being tested (defaults to sh).
+test_shell=${WGKSU_TEST_SHELL:-sh}
 test_tmp=$(mktemp -d)
 test_data="$test_tmp/data"
 test_module="$test_tmp/modules/WireGuard-KSU"
@@ -69,7 +71,7 @@ run_wgksu() {
     WGKSU_TEST_PRODUCT_LOCALE="${WGKSU_TEST_PRODUCT_LOCALE:-}" \
     WGKSU_TEST_CONFIG_LANGUAGE="${WGKSU_TEST_CONFIG_LANGUAGE:-en-rUS}" \
     WGKSU_TEST_DESCRIPTION_FILE="$description_file" \
-    sh "$test_wgksu" "$@"
+    "$test_shell" "$test_wgksu" "$@"
 }
 
 run_status() {

@@ -2,17 +2,20 @@
 # Cleanup on module uninstall
 # Note: /data/adb/wireguard is kept to preserve user configs
 
-# stop auto-tunnel & status notification watchers if running
-for pidf in /data/adb/wireguard/autotunnel.pid /data/adb/wireguard/notifwatch.pid; do
-  if [ -f "$pidf" ]; then
-    at_pid=$(cat "$pidf" 2>/dev/null)
-    case "$at_pid" in
-      ""|*[!0-9]*) ;;
-      *) kill "$at_pid" 2>/dev/null || true ;;
-    esac
-    rm -f "$pidf"
-  fi
+# Uninstall runs during boot. A PID left by the previous boot can now
+# belong to a system service. Only discard the worker claims and state.
+wg_data=/data/adb/wireguard
+rm -f "$wg_data/.boot_autostart.lock" "$wg_data/.boot_autostart.done"
+for pidf in "$wg_data/autotunnel.pid" "$wg_data/notifwatch.pid"; do
+  rm -f "$pidf" "$pidf.identity" "$pidf.identity."* "$pidf.claim."[0-9]*
+  # flock leaves a file, the mkdir fallback can leave an owner directory.
+  rm -rf "$pidf.claim.lock" "$pidf.claim.lock.reap."*
 done
+rm -f "$wg_data"/.autotunnel_wake.pid "$wg_data"/.autotunnel_wake.pid.tmp.* \
+  "$wg_data"/.reresolve_last.* "$wg_data"/.notif_start_err.* \
+  "$wg_data"/.notification_blocked* "$wg_data"/.companion_install_retry \
+  "$wg_data"/.companion_install_failure_logged "$wg_data"/.companion_install.lock \
+  "$wg_data"/.legacy_companion_checked "$wg_data"/.companion_pending.apk.tmp.*
 
 # remove status bar notification companion app cleanly
 if command -v am >/dev/null 2>&1; then
@@ -125,5 +128,6 @@ rm -f /data/adb/wireguard/wg
 rm -f /data/adb/wireguard/wgksu
 rm -f /data/adb/wireguard/wgksu-ra
 rm -f /data/adb/wireguard/wgksu-proxy /data/adb/wireguard/wgksu-policy /data/adb/wireguard/tether-l3-plan.sh /data/adb/wireguard/tether-check.sh
-rm -f /data/adb/wireguard/wgksu-status.apk /data/adb/wireguard/.notif-hook.sh /data/adb/wireguard/.companion_ver
+rm -f /data/adb/wireguard/wgksu-status.apk /data/adb/wireguard/.companion_pending.apk \
+  /data/adb/wireguard/.notif-hook.sh /data/adb/wireguard/.companion_ver
 rm -f /data/adb/wireguard/.notification_state /data/adb/wireguard/.notification_state.tmp.* /data/adb/wireguard/.notif-events.*

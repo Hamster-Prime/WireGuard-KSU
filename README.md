@@ -124,7 +124,10 @@ The notification checks network and interface state independently. “Network”
 the underlay network detected by Android, and “Connected” means the tunnel interface
 is up. Check access to a resource routed through the tunnel to verify forwarding.
 
-Status notifications are opt-in and off by default. Run
+Status notifications are opt-in and off by default on fresh installs. An upgrade
+from a release with the legacy companion preserves the old enabled behavior when
+no explicit preference was saved; an explicit disabled preference is never
+overwritten. Run
 `/data/adb/wireguard/wgksu notification enable` to install the optional companion
 and enable them; Android notification permission must also be allowed. Use
 `notification disable` to stop notifications (the companion app is retained), or

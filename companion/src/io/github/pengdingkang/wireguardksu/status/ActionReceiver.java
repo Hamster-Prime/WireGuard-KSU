@@ -17,6 +17,10 @@ public final class ActionReceiver extends BroadcastReceiver {
             StatusNotifier.writeActionRequest(context, "stop");
         } else if (StatusNotifier.ACTION_RESUME_AUTO.equals(action)) {
             StatusNotifier.writeActionRequest(context, "resume-auto");
+        } else if (StatusNotifier.ACTION_DISMISSED.equals(action)) {
+            // Keep an active tunnel visible like a VPN status icon. A stopped
+            // or paused status stays dismissed until wgksu reports a change.
+            StatusNotifier.repostCached(context, true);
         }
     }
 }

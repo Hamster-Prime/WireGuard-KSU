@@ -1,5 +1,29 @@
 #!/system/bin/sh
 
+# Module stages export this even through mksh to BusyBox sh tunnel-operation.
+# Probe in a subshell: an unknown set option terminates non-interactive mksh.
+# shellcheck disable=SC3040
+if [ "${ASH_STANDALONE:-}" = 1 ] && (set +o standalone) 2>/dev/null; then
+  set +o standalone
+fi
+unset ASH_STANDALONE
+case "${PATH:-}" in
+  /system/bin|/system/bin:*) ;;
+  *) export PATH="/system/bin${PATH:+:$PATH}" ;;
+esac
+
+# BusyBox ip leaks non-main IPv6 routes into "route show table main".
+# Bind all link, address, route and rule calls to Android iproute2, including
+# in ash where standalone applets normally take precedence over PATH.
+ip_bin=/system/bin/ip
+[ -x "$ip_bin" ] || ip_bin=$(command -v ip 2>/dev/null || :)
+ip() {
+  case "$ip_bin" in
+    /*) "$ip_bin" "$@" ;;
+    *) return 127 ;;
+  esac
+}
+
 wg_data="/data/adb/wireguard"
 wg_module="/data/adb/modules/WireGuard-KSU"
 autostart_file="$wg_data/autostart"
@@ -107,19 +131,17 @@ set_command_mount() {
 
 get_autostart() {
   iface="$1"
-  if [ -n "$iface" ] && [ -f "$wg_data/autostart.${iface}" ]; then
-    AUTO_START=1
-    # shellcheck disable=SC1090
-    . "$wg_data/autostart.${iface}"
-    echo "${AUTO_START:-1}"
-  elif [ -f "$autostart_file" ]; then
-    AUTO_START=1
+  AUTO_START=1
+  if [ -f "$autostart_file" ]; then
     # shellcheck disable=SC1090
     . "$autostart_file"
-    echo "${AUTO_START:-1}"
-  else
-    echo "1"
   fi
+  if [ -n "$iface" ] && [ -f "$wg_data/autostart.${iface}" ]; then
+    # Per-interface settings override the global default, including AUTO_START=0.
+    # shellcheck disable=SC1090
+    . "$wg_data/autostart.${iface}"
+  fi
+  echo "${AUTO_START:-1}"
 }
 
 set_autostart() {
@@ -216,6 +238,29 @@ apply_stay_awake_runtime() {
 
 endpoint_routes_file() {
   echo "$wg_data/endpoint-routes.$1"
+}
+
+endpoint_routes_missing() {
+  for erm_conf in "$wg_data"/*.conf; do
+    [ -f "$erm_conf" ] || continue
+    erm_iface=${erm_conf##*/}
+    erm_iface=${erm_iface%.conf}
+    iface_running "$erm_iface" || continue
+    erm_file=$(endpoint_routes_file "$erm_iface")
+    [ -f "$erm_file" ] || continue
+    while read -r erm_family erm_addr; do
+      [ -n "$erm_family" ] || continue
+      [ -n "$erm_addr" ] || { erm_addr=$erm_family; erm_family=4; }
+      case "$erm_family" in
+        6) erm_prefix=128 ;;
+        *) erm_family=4; erm_prefix=32 ;;
+      esac
+      if [ -z "$(ip "-$erm_family" route show table main "$erm_addr/$erm_prefix" 2>/dev/null | head -1)" ]; then
+        return 0
+      fi
+    done < "$erm_file"
+  done
+  return 1
 }
 
 endpoint_routes_lock_dir() {
@@ -1208,7 +1253,10 @@ add_allowed_ip_route() {
 
 add_allowed_ip_routes() {
   route_iface="$1"
-  allowed_rows=$("$WG" show "$route_iface" allowed-ips 2>>"$log_file") || return 1
+  allowed_rows=$("$WG" show "$route_iface" allowed-ips 2>>"$log_file") || {
+    wg_log "$route_iface" "failed to read AllowedIPs from wg show"
+    return 1
+  }
   while read -r _ ips; do
     for cidr in $ips; do
       [ "$cidr" = "(none)" ] && continue
@@ -3774,6 +3822,7 @@ reresolve_dns_locked() {
 # --- Auto-tunnel (Wi-Fi include/exclude & dual-SIM mobile rules) ---
 
 autotunnel_pid_file="$wg_data/autotunnel.pid"
+autotunnel_wake_file="$wg_data/.autotunnel_wake.pid"
 
 normalize_ssid() {
   raw_ssid="$1"
@@ -4289,7 +4338,7 @@ any_autotunnel_enabled() {
   for at_f in "$wg_data"/autotunnel.*; do
     [ -f "$at_f" ] || continue
     case "$at_f" in
-      *.ssids|*.pid) continue ;;
+      *.ssids|*.pid|*.pid.*) continue ;;
     esac
     AUTOTUNNEL_ENABLED=0
     # shellcheck disable=SC1090
@@ -4359,18 +4408,421 @@ auto_tunnel_apply_detected() {
   return "$at_apply_rc"
 }
 
-autotunnel_daemon_running() {
-  [ -f "$autotunnel_pid_file" ] || return 1
-  old_pid=$(cat "$autotunnel_pid_file" 2>/dev/null)
-  case "$old_pid" in
+# --- Background daemons ---
+#
+# One supervisor (`auto-tunnel-watch`, name kept for compatibility) owns all
+# periodic work: underlay/handoff detection, endpoint route and DNS self-heal,
+# endpoint re-resolution, Auto-Tunnel decisions and status notification
+# refreshes. It only runs while there is something to do (a running tunnel,
+# Auto-Tunnel enabled, or the status notification enabled) and exits when idle.
+# The notification action watcher (`notif-watch`) is separate because it
+# blocks on inotify and must react to taps immediately; it never polls.
+
+# Parse field 22 from /proc/PID/stat. Remove the comm field from the right so
+# spaces and ')' characters inside it do not shift the start-time field.
+proc_starttime_from_stat() (
+  pst_line="$1"
+  case "$pst_line" in *") "*) pst_fields=${pst_line##*) } ;; *) return 1 ;; esac
+  # shellcheck disable=SC2086 # /proc/stat fields are whitespace-delimited numeric tokens.
+  set -- $pst_fields
+  [ "$#" -ge 20 ] || return 1
+  shift 19
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$1"
+)
+
+proc_starttime() {
+  pst_line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  proc_starttime_from_stat "$pst_line"
+}
+
+daemon_process_matches() {
+  [ -r "/proc/$1/cmdline" ] || return 1
+  # shellcheck disable=SC2002 # Cat keeps a disappearing proc file from causing a redirection diagnostic.
+  cat "/proc/$1/cmdline" 2>/dev/null | tr '\000' '\n' |
+    awk -v script="$2" -v data="$wg_data/wgksu" -v sys="/system/bin/wgksu" \
+      -v legacy="/data/adb/wireguard/wgksu" -v module="$wg_module/wgksu" \
+      -v module_bin="$wg_module/system/bin/wgksu" -v staged="/data/adb/modules_update/WireGuard-KSU/wgksu" \
+      -v staged_bin="/data/adb/modules_update/WireGuard-KSU/system/bin/wgksu" -v subcmd="$3" '
+      (previous == script || previous == data || previous == sys || previous == legacy ||
+       previous == module || previous == module_bin || previous == staged || previous == staged_bin) &&
+       $0 == subcmd { found = 1 }
+      { previous = $0 }
+      END { exit found ? 0 : 1 }
+    '
+}
+
+# A pid substring is not an identity: require the adjacent argv entries to be
+# this wgksu path and the exact internal worker command.
+# $1 pidfile, $2 command marker expected in argv immediately after wgksu.
+daemon_pid_alive() {
+  [ -f "$1" ] || return 1
+  dp_pid=$(cat "$1" 2>/dev/null)
+  case "$dp_pid" in
     ""|*[!0-9]*) return 1 ;;
   esac
-  kill -0 "$old_pid" 2>/dev/null || return 1
-  if [ -r "/proc/$old_pid/cmdline" ]; then
-    tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null | grep -q 'auto-tunnel-watch' && return 0
+  kill -0 "$dp_pid" 2>/dev/null || return 1
+  # If procfs is restricted, prefer to treat a live recorded PID as owned but
+  # never signal it. This prevents a duplicate while failing closed on identity.
+  [ -r "/proc/$dp_pid/cmdline" ] || return 0
+  daemon_process_matches "$dp_pid" "$wgksu_self" "$2"
+}
+
+daemon_process_identity_matches() {
+  dpi_pid="$1"
+  dpi_marker="$2"
+  dpi_start="$3"
+  kill -0 "$dpi_pid" 2>/dev/null || return 1
+  daemon_process_matches "$dpi_pid" "$wgksu_self" "$dpi_marker" || return 1
+  dpi_current_start=$(proc_starttime "$dpi_pid" 2>/dev/null) || return 1
+  [ -n "$dpi_start" ] && [ "$dpi_current_start" = "$dpi_start" ]
+}
+
+# Keep the numeric PID file compatible with boot and installer cleanup.
+# The adjacent identity record distinguishes successive uses of the PID.
+daemon_claim_matches() {
+  [ "$(cat "$1" 2>/dev/null)" = "$2" ] &&
+    [ "$(cat "$1.identity" 2>/dev/null)" = "$2 $3" ]
+}
+
+# Run under the same lock as publication so a replacement cannot publish
+# between our comparison and unlink. A successful KILL cannot be caught.
+daemon_remove_stopped_pidfile() {
+  daemon_claim_matches "$1" "$2" "$3" || return 0
+  drs_current_start=$(proc_starttime "$2" 2>/dev/null || true)
+  [ -z "$drs_current_start" ] || [ "$drs_current_start" = "$3" ] || return 0
+  if [ "$4" = 1 ] || ! kill -0 "$2" 2>/dev/null; then
+    rm -f "$1" "$1.identity"
+  fi
+}
+
+# Stop waits for the exact process generation, and escalates only after
+# rechecking PID, argv identity and starttime. Its PID file is removed only if
+# it still names that same numeric owner.
+daemon_stop_pidfile() {
+  dsp_file="$1"
+  dsp_marker="$2"
+  [ -f "$dsp_file" ] || return 0
+  dsp_pid=$(cat "$dsp_file" 2>/dev/null)
+  case "$dsp_pid" in ''|*[!0-9]*) return 0 ;; esac
+  dsp_start=$(proc_starttime "$dsp_pid" 2>/dev/null) || return 0
+  if [ ! -e "$dsp_file.identity" ]; then
+    # Older releases only published the PID. Bind it to a verified live
+    # generation without overwriting a concurrently published identity.
+    daemon_process_identity_matches "$dsp_pid" "$dsp_marker" "$dsp_start" || return 0
+    [ "$(cat "$dsp_file" 2>/dev/null)" = "$dsp_pid" ] || return 0
+    dsp_tmp="$dsp_file.identity.stop.$$"
+    printf '%s %s\n' "$dsp_pid" "$dsp_start" > "$dsp_tmp" || return 0
+    ln "$dsp_tmp" "$dsp_file.identity" 2>/dev/null || true
+    rm -f "$dsp_tmp"
+  fi
+  daemon_claim_matches "$dsp_file" "$dsp_pid" "$dsp_start" || return 0
+  daemon_process_identity_matches "$dsp_pid" "$dsp_marker" "$dsp_start" || return 0
+  kill -TERM "$dsp_pid" 2>/dev/null || true
+  dsp_wait=0
+  while [ "$dsp_wait" -lt 30 ]; do
+    daemon_process_identity_matches "$dsp_pid" "$dsp_marker" "$dsp_start" || break
+    sleep 0.1
+    dsp_wait=$((dsp_wait + 1))
+  done
+  if daemon_process_identity_matches "$dsp_pid" "$dsp_marker" "$dsp_start"; then
+    if daemon_claim_matches "$dsp_file" "$dsp_pid" "$dsp_start" &&
+        daemon_process_identity_matches "$dsp_pid" "$dsp_marker" "$dsp_start"; then
+      if kill -KILL "$dsp_pid" 2>/dev/null; then
+        # SIGKILL is pending even for a task that has not left the kernel yet;
+        # free only our unchanged claim so the next ensure can start a worker.
+        daemon_with_pidfile_lock "$dsp_file" "$dsp_marker" "$dsp_pid" "$dsp_start" 1 || true
+      fi
+    fi
+    return 0
+  fi
+  [ ! -f "$dsp_file" ] || daemon_with_pidfile_lock "$dsp_file" "$dsp_marker" "$dsp_pid" "$dsp_start" 0 || true
+  return 0
+}
+
+# Called under the pidfile-specific flock. The PID is passed explicitly
+# because this helper runs as a short-lived child that holds the lock.
+daemon_claim_pidfile_locked() {
+  dc_file="$1"
+  dc_marker="$2"
+  dc_pid="$3"
+  dc_start=$(proc_starttime "$dc_pid" 2>/dev/null) || return 1
+  if [ "$(cat "$dc_file" 2>/dev/null)" != "$dc_pid" ]; then
+    daemon_pid_alive "$dc_file" "$dc_marker" && return 1
+    rm -f "$dc_file" || return 1
+  fi
+  # Publish the generation before making the numeric claim visible.
+  dc_identity_tmp="$dc_file.identity.tmp.$dc_pid"
+  if ! printf '%s %s\n' "$dc_pid" "$dc_start" > "$dc_identity_tmp" ||
+      ! mv -f "$dc_identity_tmp" "$dc_file.identity"; then
+    rm -f "$dc_identity_tmp"
     return 1
   fi
+  [ "$(cat "$dc_file" 2>/dev/null)" = "$dc_pid" ] && return 0
+  dc_tmp="$dc_file.claim.$dc_pid"
+  printf '%s\n' "$dc_pid" > "$dc_tmp" || return 1
+  if ln "$dc_tmp" "$dc_file" 2>/dev/null; then
+    rm -f "$dc_tmp"
+    return 0
+  fi
+  rm -f "$dc_tmp"
+  return 1
+}
+
+# mkdir fallback for systems that expose neither BusyBox nor system flock.
+# The lock owner includes /proc starttime to detect PID reuse. The critical
+# section is only stale-PID inspection and one hard-link publication.
+daemon_claim_pidfile_mkdir_locked() {
+  dcm_file="$1"
+  dcm_claim_pid="$3"
+  dcm_lock="${dcm_file}.claim.lock"
+  dcm_start=$(proc_starttime "$$") || return 1
+  dcm_token="$$ $dcm_start"
+  dcm_wait=0
+  dcm_limit=300
+  [ "$#" != 5 ] || dcm_limit=10
+  while [ "$dcm_wait" -lt "$dcm_limit" ]; do
+    if mkdir "$dcm_lock" 2>/dev/null; then
+      if ! printf '%s\n' "$dcm_token" 2>/dev/null > "$dcm_lock/owner.tmp.$$"; then
+        return 1
+      fi
+      # A stale-lock reaper can retire an abandoned directory between mkdir
+      # and this rename. Keep the failure silent and never rm the pathname: it
+      # may already denote a different generation owned by another contender.
+      if ! mv -f "$dcm_lock/owner.tmp.$$" "$dcm_lock/owner" 2>/dev/null; then
+        [ "$(cat "$dcm_lock/owner.tmp.$$" 2>/dev/null)" != "$dcm_token" ] ||
+          rm -f "$dcm_lock/owner.tmp.$$"
+        return 1
+      fi
+      dcm_result=1
+      daemon_pidfile_locked "$@" && dcm_result=0
+      if [ "$(cat "$dcm_lock/owner" 2>/dev/null)" != "$dcm_token" ]; then
+        # A stale-lock reaper raced this critical section. Roll back only our
+        # own PID publication; the next ensure can retry against the new owner.
+        if [ "$#" = 3 ] && daemon_claim_matches "$dcm_file" "$dcm_claim_pid" "$dcm_start"; then
+          rm -f "$dcm_file" "$dcm_file.identity"
+        fi
+        return 1
+      fi
+      rm -f "$dcm_lock/owner"
+      rmdir "$dcm_lock" 2>/dev/null || true
+      return "$dcm_result"
+    fi
+
+    dcm_owner="$(cat "$dcm_lock/owner" 2>/dev/null)"
+    read -r dcm_owner_pid dcm_owner_start <<EOF_OWNER
+$dcm_owner
+EOF_OWNER
+    dcm_reap="$dcm_lock.reap.$$.$dcm_wait"
+    case "$dcm_owner_pid:$dcm_owner_start" in
+      *[!0-9:]*|:*)
+        # A creator may be between mkdir and publishing its owner token. Give
+        # it two seconds (very far beyond the normal tiny critical section)
+        # before considering an abandoned empty lock recoverable.
+        if [ "$dcm_wait" -lt 200 ]; then
+          sleep 0.01
+          dcm_wait=$((dcm_wait + 1))
+          continue
+        fi
+        ;;
+      *)
+        if kill -0 "$dcm_owner_pid" 2>/dev/null; then
+          dcm_current_start=$(proc_starttime "$dcm_owner_pid" 2>/dev/null || true)
+          if [ -z "$dcm_current_start" ] || [ "$dcm_current_start" = "$dcm_owner_start" ]; then
+            sleep 0.01
+            dcm_wait=$((dcm_wait + 1))
+            continue
+          fi
+          # Same PID with a different starttime is a reused, stale lock owner.
+        fi
+        ;;
+    esac
+    # Rename the directory atomically before reclaiming it. If another reaper
+    # replaces the observed stale generation with a live owner's directory
+    # between inspection and rename, inspect the moved generation and restore
+    # it instead of deleting it. This fences the mkdir fallback's stale-lock
+    # recovery against multiple concurrent reapers.
+    if [ "$(cat "$dcm_lock/owner" 2>/dev/null)" = "$dcm_owner" ] &&
+        mv "$dcm_lock" "$dcm_reap" 2>/dev/null; then
+      dcm_moved_owner=$(cat "$dcm_reap/owner" 2>/dev/null)
+      read -r dcm_moved_pid dcm_moved_start <<EOF_MOVED
+$dcm_moved_owner
+EOF_MOVED
+      dcm_moved_live=0
+      case "$dcm_moved_pid:$dcm_moved_start" in
+        *[!0-9:]*|:*) ;;
+        *)
+          if kill -0 "$dcm_moved_pid" 2>/dev/null &&
+              [ "$(proc_starttime "$dcm_moved_pid" 2>/dev/null || true)" = "$dcm_moved_start" ]; then
+            dcm_moved_live=1
+          fi
+          ;;
+      esac
+      if [ "$dcm_moved_live" = 1 ]; then
+        # Restore only to an absent name. If another contender has already
+        # created that name, leave our moved live generation untouched; its
+        # owner will observe the fence and abort its short critical section.
+        [ -e "$dcm_lock" ] || mv "$dcm_reap" "$dcm_lock" 2>/dev/null || true
+      else
+        rm -rf "$dcm_reap"
+      fi
+    fi
+    dcm_wait=$((dcm_wait + 1))
+  done
+  return 1
+}
+
+# Serialize stale-owner recovery with PID publication. The fallback uses a
+# short mkdir lock carrying PID/starttime identity and fenced revalidation.
+daemon_claim_pidfile() {
+  daemon_with_pidfile_lock "$1" "$2" "$$"
+}
+
+daemon_pidfile_locked() {
+  if [ "$#" = 6 ]; then
+    # Check the claim inside the publication lock. A retired supervisor
+    # cannot overwrite or unlink the marker of its successor.
+    daemon_claim_matches "$1" "$3" "$4" || return 0
+    case "$5" in
+      wake-publish)
+        printf '%s %s\n' "$3" "$4" > "$6.tmp.$3" && mv -f "$6.tmp.$3" "$6"
+        ;;
+      wake-remove)
+        [ "$(cat "$6" 2>/dev/null)" != "$3 $4" ] || rm -f "$6"
+        ;;
+    esac
+  elif [ "$#" = 5 ]; then
+    daemon_remove_stopped_pidfile "$1" "$3" "$4" "$5"
+  else
+    daemon_claim_pidfile_locked "$@"
+  fi
+}
+
+daemon_with_pidfile_lock() {
+  mkdir -p "$wg_data"
+  dc_lock="$1.claim.lock"
+  # Stop must not block behind another caller. A concurrent claimant already
+  # checks the old PID under this lock and can reclaim it once it is dead.
+  dc_flock_option=""
+  [ "$#" != 5 ] || dc_flock_option=-n
+  if "$busybox" --list 2>/dev/null | grep -qx flock; then
+    "$busybox" flock ${dc_flock_option:+"$dc_flock_option"} "$dc_lock" "$busybox" sh "$wgksu_self" \
+      daemon-claim-pidfile-locked "$@"
+    return $?
+  fi
+  dc_system_flock=$(command -v flock 2>/dev/null || true)
+  if [ -n "$dc_system_flock" ]; then
+    "$dc_system_flock" ${dc_flock_option:+"$dc_flock_option"} "$dc_lock" sh "$wgksu_self" \
+      daemon-claim-pidfile-locked "$@"
+    return $?
+  fi
+  daemon_claim_pidfile_mkdir_locked "$@"
+}
+
+daemon_keep_pidfile() {
+  [ "$(cat "$1" 2>/dev/null)" = "$$" ] && return 0
+  daemon_pid_alive "$1" "$2" && return 1
+  daemon_claim_pidfile "$1" "$2"
+}
+
+daemon_release_pidfile() {
+  dr_file="$1"
+  dr_start=$(proc_starttime "$$" 2>/dev/null || true)
+  [ "$(cat "$dr_file" 2>/dev/null)" != "$$" ] || {
+    [ "$(cat "$dr_file.identity" 2>/dev/null)" = "$$ $dr_start" ] || return 0
+    rm -f "$dr_file"
+    [ "$(cat "$dr_file.identity" 2>/dev/null)" != "$$ $dr_start" ] || rm -f "$dr_file.identity"
+  }
+}
+
+supervisor_wake_signal() {
+  [ "${sup_wake_cooldown:-0}" = 1 ] && return 0
+  [ "${sup_wake_requested:-0}" = 1 ] && return 0
+  sup_wake_requested=1
+  [ -z "${sup_sleep_pid:-}" ] || kill "$sup_sleep_pid" 2>/dev/null || true
+}
+
+# Keep TERM responsive while coalescing USR1. A trapped signal may interrupt
+# wait even when the child is still sleeping, so keep waiting for that child.
+supervisor_wake_cooldown_wait() {
+  sup_wake_cooldown=1
+  sleep "$1" &
+  sup_sleep_pid=$!
+  while ! wait "$sup_sleep_pid" 2>/dev/null; do
+    kill -0 "$sup_sleep_pid" 2>/dev/null || break
+  done
+  sup_sleep_pid=""
+  sup_wake_cooldown=0
+}
+
+supervisor_wait() {
+  sup_wait_seconds="$1"
+  [ "${sup_wake_requested:-0}" != 1 ] || return 0
+  sleep "$sup_wait_seconds" &
+  sup_sleep_pid=$!
+  # A signal can arrive between spawning sleep and assigning $!, in which
+  # case the trap had no child PID to interrupt. Close that small race here.
+  [ "${sup_wake_requested:-0}" != 1 ] || kill "$sup_sleep_pid" 2>/dev/null || true
+  wait "$sup_sleep_pid" 2>/dev/null || true
+  sup_sleep_pid=""
+  # The next loop iteration consumes the request after its minimum interval.
   return 0
+}
+
+supervisor_next_wait() {
+  sn_wait="$1"
+  sn_retry="$2"
+  sn_notif="$3"
+  case "$sn_retry" in ''|*[!0-9]*) sn_retry=0 ;; esac
+  if [ "$sn_notif" = 1 ] && [ "$sn_retry" -gt 0 ] && [ "$sn_retry" -lt "$sn_wait" ]; then
+    sn_wait=$sn_retry
+  fi
+  printf '%s\n' "$sn_wait"
+}
+
+# Coalesce bursts of USR1 ensure requests. A wake may shorten the ordinary
+# 10/30/300s sleep, but expensive connectivity/routing checks still run no
+# more often than once per five seconds.
+supervisor_wake_min_wait() {
+  sw_elapsed="$1"
+  case "$sw_elapsed" in ''|*[!0-9]*) sw_elapsed=0 ;; esac
+  [ "$sw_elapsed" -lt 5 ] || { echo 0; return 0; }
+  echo $((5 - sw_elapsed))
+}
+
+supervisor_elapsed_seconds() (
+  ses_before="$1"
+  ses_now="$2"
+  case "$ses_before:$ses_now" in *[!0-9:]*|:*|*:) echo 0; return 0 ;; esac
+  [ "$ses_now" -ge "$ses_before" ] || { echo 0; return 0; }
+  ses_elapsed=$((ses_now - ses_before))
+  [ "$ses_elapsed" -le 300 ] || ses_elapsed=300
+  printf '%s\n' "$ses_elapsed"
+)
+
+autotunnel_daemon_running() {
+  daemon_pid_alive "$autotunnel_pid_file" auto-tunnel-watch
+}
+
+notification_wanted() {
+  [ "${WGKSU_NO_NOTIF:-0}" = "1" ] && return 1
+  command -v am >/dev/null 2>&1 || return 1
+  [ -f "$notif_conf_file" ] || return 1
+  NOTIFICATION_ENABLED=0
+  # shellcheck disable=SC1090
+  . "$notif_conf_file" 2>/dev/null
+  [ "${NOTIFICATION_ENABLED:-0}" = "1" ]
+}
+
+# Sets sup_running/sup_autotunnel/sup_notif; succeeds if any work remains.
+supervisor_has_work() {
+  sup_running=0
+  sup_autotunnel=0
+  sup_notif=0
+  any_running && sup_running=1
+  any_autotunnel_enabled && sup_autotunnel=1
+  notification_wanted && sup_notif=1
+  [ "$sup_running" = 1 ] || [ "$sup_autotunnel" = 1 ] || [ "$sup_notif" = 1 ]
 }
 
 get_underlay_signature() {
@@ -4390,106 +4842,253 @@ get_underlay_signature() {
 }
 
 auto_tunnel_stop_daemon() {
-  [ -f "$autotunnel_pid_file" ] || return 0
-  if autotunnel_daemon_running; then
-    old_pid=$(cat "$autotunnel_pid_file" 2>/dev/null)
-    kill "$old_pid" 2>/dev/null || true
-  fi
-  rm -f "$autotunnel_pid_file"
+  daemon_stop_pidfile "$autotunnel_pid_file" auto-tunnel-watch
 }
 
 auto_tunnel_ensure_daemon() {
   [ "${WGKSU_NO_DAEMON:-0}" = "1" ] && return 0
-  if ! any_running && ! any_autotunnel_enabled; then
+  force_new_supervisor=0
+  if ! supervisor_has_work; then
     auto_tunnel_stop_daemon
+    # A concurrent ensure may have signalled the retiring supervisor.
+    supervisor_has_work || return 0
+    force_new_supervisor=1
+  fi
+  if [ "$force_new_supervisor" != 1 ] && autotunnel_daemon_running; then
+    old_pid=$(cat "$autotunnel_pid_file" 2>/dev/null)
+    read -r wake_pid wake_start 2>/dev/null < "$autotunnel_wake_file" || wake_pid=""
+    # Require a same-generation marker, readable exact argv and a second
+    # starttime/PID-file check immediately before signaling. USR1 otherwise
+    # has the default terminating action in the shell.
+    if [ "$wake_pid" = "$old_pid" ] && [ -n "${wake_start:-}" ] &&
+        [ "$(proc_starttime "$old_pid" 2>/dev/null)" = "$wake_start" ] &&
+        daemon_process_matches "$old_pid" "$wgksu_self" auto-tunnel-watch &&
+        [ "$(cat "$autotunnel_pid_file" 2>/dev/null)" = "$old_pid" ] &&
+        [ "$(cat "$autotunnel_wake_file" 2>/dev/null)" = "$wake_pid $wake_start" ] &&
+        [ "$(proc_starttime "$old_pid" 2>/dev/null)" = "$wake_start" ]; then
+      kill -USR1 "$old_pid" 2>/dev/null || true
+    fi
     return 0
   fi
-  autotunnel_daemon_running && return 0
-  nohup sh "$wgksu_self" auto-tunnel-watch </dev/null >/dev/null 2>&1 &
+  WGKSU_COMPANION_APK='' nohup sh "$wgksu_self" auto-tunnel-watch </dev/null >/dev/null 2>&1 &
+}
+
+# Endpoint re-resolution uses per-interface deadlines rather than modulo on a
+# variable-size supervisor tick. Rebase a backwards wall-clock jump so it
+# cannot cause early or permanently skipped work.
+supervisor_reresolve() {
+  rr_now=$(date +%s 2>/dev/null)
+  case "$rr_now" in ''|*[!0-9]*) return 0 ;; esac
+  for conf in "$wg_data"/*.conf; do
+    [ -f "$conf" ] || continue
+    iface=${conf##*/}
+    iface=${iface%.conf}
+    rr_last_file="$wg_data/.reresolve_last.${iface}"
+    RERESOLVE_ENABLED=1
+    RERESOLVE_INTERVAL=120
+    # shellcheck disable=SC1090
+    [ -f "$wg_data/reresolve.${iface}" ] && . "$wg_data/reresolve.${iface}" 2>/dev/null
+    if [ "${RERESOLVE_ENABLED:-1}" != "1" ] || ! iface_running "$iface"; then
+      rm -f "$rr_last_file"
+      continue
+    fi
+    case "${RERESOLVE_INTERVAL:-120}" in
+      30|60|120|300) rr_interval=${RERESOLVE_INTERVAL:-120} ;;
+      *) rr_interval=120 ;;
+    esac
+    rr_last=$(cat "$rr_last_file" 2>/dev/null)
+    case "$rr_last" in
+      ''|*[!0-9]*)
+        printf '%s\n' "$rr_now" > "$rr_last_file.tmp.$$" &&
+          mv -f "$rr_last_file.tmp.$$" "$rr_last_file"
+        continue
+        ;;
+    esac
+    if [ "$rr_now" -lt "$rr_last" ]; then
+      printf '%s\n' "$rr_now" > "$rr_last_file.tmp.$$" &&
+        mv -f "$rr_last_file.tmp.$$" "$rr_last_file"
+      continue
+    fi
+    [ $((rr_now - rr_last)) -ge "$rr_interval" ] || continue
+    printf '%s\n' "$rr_now" > "$rr_last_file.tmp.$$" &&
+      mv -f "$rr_last_file.tmp.$$" "$rr_last_file"
+    tunnel_operation reresolve "$iface" >/dev/null 2>&1 || true
+  done
+}
+
+supervisor_keep_wake_marker() {
+  [ -n "${sup_starttime:-}" ] || return 0
+  if read -r sup_marker_pid sup_marker_start 2>/dev/null < "$autotunnel_wake_file" &&
+      [ "$sup_marker_pid $sup_marker_start" = "$$ $sup_starttime" ]; then
+    return 0
+  fi
+  daemon_with_pidfile_lock "$autotunnel_pid_file" auto-tunnel-watch "$$" "$sup_starttime" \
+    wake-publish "$autotunnel_wake_file" || true
+}
+
+cleanup_auto_tunnel_watch() {
+  if [ -n "${sup_sleep_pid:-}" ]; then
+    kill "$sup_sleep_pid" 2>/dev/null || true
+    wait "$sup_sleep_pid" 2>/dev/null || true
+  fi
+  rm -f "$autotunnel_wake_file.tmp.$$"
+  if [ -n "${sup_starttime:-}" ] && [ -f "$autotunnel_wake_file" ]; then
+    daemon_with_pidfile_lock "$autotunnel_pid_file" auto-tunnel-watch "$$" "$sup_starttime" \
+      wake-remove "$autotunnel_wake_file" || true
+  fi
+  daemon_release_pidfile "$autotunnel_pid_file"
 }
 
 auto_tunnel_watch() {
   mkdir -p "$wg_data"
-  if autotunnel_daemon_running; then
-    return 0
-  fi
-  printf '%s\n' "$$" > "$autotunnel_pid_file"
+  daemon_claim_pidfile "$autotunnel_pid_file" auto-tunnel-watch || return 0
   # EXIT performs cleanup; signal traps must also terminate the watcher.
-  # A cleanup-only trap leaves the 3s loop alive after SIGTERM on mksh.
-  trap 'rm -f "$autotunnel_pid_file"; exit 129' 1
-  trap 'rm -f "$autotunnel_pid_file"; exit 130' 2
-  trap 'rm -f "$autotunnel_pid_file"; exit 143' 15
-  trap 'rm -f "$autotunnel_pid_file"' 0
+  # A cleanup-only trap leaves the loop alive after SIGTERM on mksh.
+  trap cleanup_auto_tunnel_watch 0
+  trap 'exit 129' 1
+  trap 'exit 130' 2
+  trap 'exit 143' 15
+  sup_wake_requested=0
+  sup_wake_cooldown=0
+  sup_sleep_pid=""
+  trap 'supervisor_wake_signal' USR1
+  sup_starttime=$(proc_starttime "$$" 2>/dev/null || true)
 
   last_net_key=""
   last_underlay_sig=""
+  sup_stable_age=0
+  sup_last_tick=$(date +%s 2>/dev/null || echo 0)
+  case "$sup_last_tick" in ''|*[!0-9]*) sup_last_tick=0 ;; esac
+  sup_was_running=""
   net_state_cached=0
-  net_refresh_tick=0
-  reconcile_tick=0
-  dns_check_tick=0
-  reval_tick=0
+  net_age=0
+  reconcile_age=0
+  dns_age=0
+  repair_age=0
+  reval_age=0
+  reval_window=0
   reval_attempts=0
+  notif_age=0
+  notif_force_age=0
+  notif_label_age=0
+  notif_first=1
+  notif_retry_wait=0
+  notif_retry_delay=10
+  notif_ce_delay=10
   while :; do
+    if [ "$sup_wake_requested" = 1 ]; then
+      sup_gate_now=$(date +%s 2>/dev/null || true)
+      sup_gate_elapsed=$(supervisor_elapsed_seconds "$sup_last_tick" "$sup_gate_now")
+      sup_gate_wait=$(supervisor_wake_min_wait "$sup_gate_elapsed")
+      if [ "$sup_gate_wait" -gt 0 ]; then
+        supervisor_wake_cooldown_wait "$sup_gate_wait"
+      fi
+      # Signals received during the gate are merged into this upcoming check.
+      sup_wake_requested=0
+    fi
+    sup_now=$(date +%s 2>/dev/null || true)
+    sup_elapsed=$(supervisor_elapsed_seconds "$sup_last_tick" "$sup_now")
+    case "$sup_now" in ''|*[!0-9]*) ;; *) sup_last_tick=$sup_now ;; esac
+    daemon_keep_pidfile "$autotunnel_pid_file" auto-tunnel-watch || exit 0
+    if ! supervisor_has_work; then
+      # Release ownership first, then re-check: a concurrent `ensure` that saw
+      # this daemon alive must not be left without a supervisor.
+      daemon_release_pidfile "$autotunnel_pid_file"
+      supervisor_has_work || exit 0
+      daemon_claim_pidfile "$autotunnel_pid_file" auto-tunnel-watch || exit 0
+    fi
+    supervisor_keep_wake_marker
+    # Auto-Tunnel needs prompt sampling for policy changes. A tunnel starts
+    # with 10-second checks, then backs off to 30 seconds while its underlay
+    # stays stable. Notification-only mode needs just the five-minute label
+    # refresh and should not wake every minute.
+    if [ "$sup_autotunnel" = 1 ]; then
+      sup_interval=10
+    elif [ "$sup_running" = 1 ] && [ "$sup_stable_age" -lt 30 ]; then
+      sup_interval=10
+    elif [ "$sup_running" = 1 ]; then
+      sup_interval=30
+    else
+      # With no live tunnel or Auto-Tunnel policy there is no route work.
+      # A notification-only instance only refreshes the displayed network
+      # label every five minutes, so waking every minute cannot improve it.
+      sup_interval=300
+    fi
+    if [ "$notif_retry_wait" -gt 0 ]; then
+      if [ "$notif_retry_wait" -le "$sup_elapsed" ]; then
+        notif_retry_wait=0
+      else
+        notif_retry_wait=$((notif_retry_wait - sup_elapsed))
+      fi
+    fi
     refresh_routes=none
-    has_running=0
-    has_autotunnel=0
-    any_running && has_running=1
-    any_autotunnel_enabled && has_autotunnel=1
+    underlay_changed=0
+    net_sampled=0
 
-    if [ "$has_running" = "0" ] && [ "$has_autotunnel" = "0" ]; then
-      last_net_key=""
-      last_underlay_sig=""
-      net_state_cached=0
-      net_refresh_tick=0
-      dns_check_tick=0
-      reval_tick=0
-      reval_attempts=0
-      sleep 15
-      continue
+    if [ "$sup_notif" = 1 ]; then
+      [ -f "$notif_req_file" ] && handle_notif_action </dev/null
+      notif_ensure_daemon
     fi
 
-    # 1. Fast underlay change detector (Wi-Fi <-> Mobile Data / SIM switch / gateway change)
-    if [ "$has_running" = "1" ]; then
-      [ -f "$notif_req_file" ] && handle_notif_action
-      notif_ensure_daemon
-      underlay_sig=$(get_underlay_signature)
-      if [ -n "$last_underlay_sig" ] && [ "$underlay_sig" != "$last_underlay_sig" ]; then
-        last_underlay_sig="$underlay_sig"
-        # A route signature change is a strong handoff signal. Refresh the
-        # slower SSID/SIM snapshot immediately rather than waiting for cache.
-        net_refresh_tick=3
-        dns_check_tick=0
-        reval_tick=0
-        reval_attempts=0
+    # 1. Underlay change detector (Wi-Fi <-> mobile, SIM switch, gateway or
+    # address change). Pure `ip` queries; no Android service calls.
+    underlay_sig=$(get_underlay_signature)
+    if [ -n "$last_underlay_sig" ] && [ "$underlay_sig" != "$last_underlay_sig" ]; then
+      underlay_changed=1
+    fi
+    last_underlay_sig="$underlay_sig"
+    if [ "$underlay_changed" = 1 ]; then
+      sup_stable_age=0
+    elif [ "$sup_running" = 1 ] || [ "$sup_autotunnel" = 1 ]; then
+      sup_stable_age=$((sup_stable_age + sup_elapsed))
+    else
+      sup_stable_age=0
+    fi
+
+    if [ "$sup_running" = "1" ]; then
+      if [ "$underlay_changed" = 1 ]; then
+        # A route signature change is a strong handoff signal: repair routes
+        # (which also restores DNS policy) and re-arm revalidation sampling.
         refresh_routes=force
-      elif [ -z "$last_underlay_sig" ]; then
-        last_underlay_sig="$underlay_sig"
-        reval_tick=0
+        dns_age=0
+        repair_age=0
+        reval_age=0
+        reval_window=0
+        reval_attempts=0
+      elif [ "$sup_was_running" != 1 ]; then
+        reval_age=0
+        reval_window=0
         reval_attempts=0
       else
-        dns_check_tick=$((dns_check_tick + 1))
-        # The route signature above still detects handoffs every 10s. DNS
-        # repair itself is deliberately slower: it touches iptables/netd and
-        # should not run every few seconds on an idle, healthy tunnel.
-        if [ "$dns_check_tick" -ge 6 ]; then
-          dns_check_tick=0
+        # DNS policy self-heal touches iptables/netd; handoffs are handled
+        # above, so an idle healthy tunnel only needs an occasional check.
+        dns_age=$((dns_age + sup_elapsed))
+        if [ "$dns_age" -ge 60 ]; then
+          dns_age=0
           tunnel_operation check-dns
         fi
-        # Clear stuck Pixel/Android "!" unvalidated state right after boot or network handoff.
-        # Android NetworkMonitor ignores forceReevaluation until IGNORE_REEVALUATE_ATTEMPTS (5)
-        # probes complete. Sample at most every 30s, rather than invoking
-        # dumpsys/settings every 10s, then throttle retries after the initial window.
-        reval_tick=$((reval_tick + 1))
-        if [ "$reval_tick" -ge 6 ]; then
-          reval_tick=0
-          # Avoid the relatively expensive DNS transaction unless an
-          # unvalidated network is actually present.
+        # Safety net for routes/rules removed without an underlay change.
+        repair_age=$((repair_age + sup_elapsed))
+        if [ "$repair_age" -ge 120 ]; then
+          repair_age=0
+          refresh_routes=normal
+        fi
+        # Clear stuck Pixel/Android "!" unvalidated state after boot or a
+        # handoff. NetworkMonitor ignores forceReevaluation until its first
+        # probes complete, so sample every 60s for 15 minutes after a change,
+        # then only every 10 minutes: dumpsys is costly on an idle device.
+        reval_age=$((reval_age + sup_elapsed))
+        reval_window=$((reval_window + sup_elapsed))
+        reval_period=60
+        [ "$reval_window" -lt 900 ] || reval_period=600
+        if [ "$reval_age" -ge "$reval_period" ]; then
+          reval_age=0
           unvalidated_netids=$(get_android_unvalidated_netids)
           if [ -n "$unvalidated_netids" ]; then
             reval_attempts=$((reval_attempts + 1))
             if [ "$reval_attempts" -le 15 ] || [ $((reval_attempts % 5)) -eq 0 ]; then
-              # ConnectivityService may re-push an empty DNS config; refill it
-              # immediately before asking NetworkMonitor to re-evaluate.
+              # ConnectivityService may re-push an empty DNS config; refill
+              # it immediately before asking NetworkMonitor to re-evaluate.
               tunnel_operation check-underlay-dns || true
               revalidate_unvalidated_networks 1 || true
             fi
@@ -4498,39 +5097,46 @@ auto_tunnel_watch() {
           fi
         fi
       fi
+      # netd may flush an endpoint host route while underlay and IP signatures stay unchanged.
+      if [ "$underlay_changed" != 1 ] && endpoint_routes_missing; then
+        refresh_routes=normal
+        repair_age=0
+      fi
+      supervisor_reresolve
     else
-      last_underlay_sig=""
-      reval_tick=0
+      dns_age=0
+      repair_age=0
+      reval_age=0
+      reval_window=0
       reval_attempts=0
     fi
 
-    # 2. Auto-tunnel watcher (Wi-Fi SSID include/exclude & dual-SIM transitions)
-    if [ "$has_autotunnel" = "1" ]; then
-      # dumpsys connectivity / wifi and settings reads are relatively costly.
-      # Route signature checks remain fast; cache the richer Wi-Fi/SIM snapshot
-      # for 60s and refresh immediately after a detected route handoff.
-      net_refresh_tick=$((net_refresh_tick + 1))
-      if [ "$net_state_cached" = "0" ] || [ "$net_refresh_tick" -ge 6 ] || [ "$refresh_routes" = force ]; then
+    # 2. Auto-Tunnel (Wi-Fi SSID include/exclude & dual-SIM transitions)
+    if [ "$sup_autotunnel" = "1" ]; then
+      # dumpsys connectivity/wifi and settings reads are relatively costly.
+      # Cache the Wi-Fi/SIM snapshot for 60s; refresh at once on a handoff.
+      net_age=$((net_age + sup_elapsed))
+      if [ "$net_state_cached" = "0" ] || [ "$net_age" -ge 60 ] || [ "$underlay_changed" = 1 ]; then
         detect_network_state
         net_state_cached=1
-        net_refresh_tick=0
+        net_age=0
+        net_sampled=1
       fi
       # SSID is only required by include/exclude policy. always_on/off must
-      # still take effect when Android temporarily redacts/doesn't expose the
-      # connected SSID; eval_autotunnel_decision returns noop for the policies
-      # that actually need a name.
+      # still take effect when Android temporarily redacts the SSID;
+      # eval_autotunnel_decision returns noop for policies needing a name.
       if [ "$net_transport" != "none" ]; then
         net_key="${net_transport}|${net_wifi_ssid}|${net_sim_slot}"
-        reconcile_tick=$((reconcile_tick + 1))
-        # Android may report the new network before its DNS/routes are ready.
-        # Reconcile even an unchanged network every ~30s; healthy/paused links
-        # cost only a state check. Real handoffs still get an immediate attempt.
-        if [ "$net_key" != "$last_net_key" ] || [ "$refresh_routes" = force ] || [ "$reconcile_tick" -ge 6 ]; then
+        reconcile_age=$((reconcile_age + sup_elapsed))
+        # Android may report a new network before its DNS/routes are ready.
+        # Reconcile an unchanged network every ~60s; healthy/paused links
+        # cost only a state check. Real handoffs get an immediate attempt.
+        if [ "$net_key" != "$last_net_key" ] || [ "$underlay_changed" = 1 ] || [ "$reconcile_age" -ge 60 ]; then
           if [ "$net_key" != "$last_net_key" ] && [ "$refresh_routes" != force ]; then
             refresh_routes=normal
           fi
           last_net_key="$net_key"
-          reconcile_tick=0
+          reconcile_age=0
           auto_tunnel_apply_detected "" || true
           if [ "$at_apply_changed" = 1 ] && [ "$refresh_routes" = none ]; then
             refresh_routes=normal
@@ -4542,18 +5148,72 @@ auto_tunnel_watch() {
     else
       last_net_key=""
       net_state_cached=0
-      net_refresh_tick=0
+      net_age=0
     fi
     case "$refresh_routes" in
       force) any_running && repair_endpoint_routes "" 1 ;;
       normal) any_running && repair_endpoint_routes "" ;;
     esac
 
-    # Underlay routes are checked every 10s; richer SSID/SIM state and resolver
-    # maintenance are sampled at most every 60s above. A route handoff still
-    # forces an immediate refresh, while idle devices avoid repeated dumpsys,
-    # settings and netd work.
-    sleep 10
+    # 3. Status notification. Explicit start/stop/actions publish directly;
+    # periodic work is held off after failures to avoid repeated Android queries.
+    if [ "$sup_notif" = 1 ]; then
+      notif_age=$((notif_age + sup_elapsed))
+      notif_force_age=$((notif_force_age + sup_elapsed))
+      notif_label_age=$((notif_label_age + sup_elapsed))
+      notif_period=300
+      [ "$sup_running" != 1 ] || notif_period=60
+      if [ "$notif_retry_wait" -le 0 ] && {
+          [ "$notif_first" = 1 ] || [ "$underlay_changed" = 1 ] ||
+          [ "$sup_running" != "$sup_was_running" ] || [ "$notif_age" -ge "$notif_period" ];
+        }; then
+        if [ "$net_sampled" = 1 ]; then
+          notif_label_age=0
+          status_locale_loaded=0
+        elif [ "$notif_first" = 1 ] || [ "$underlay_changed" = 1 ] || [ "$notif_label_age" -ge 300 ]; then
+          status_locale_loaded=0
+          detect_network_state notification
+          notif_label_age=0
+        fi
+        notif_mode=changed
+        if [ "$notif_force_age" -ge 1800 ] &&
+            { [ "$sup_running" = 1 ] || [ -f "$notif_blocked_file" ]; }; then
+          notif_mode=refresh
+          notif_force_age=0
+        fi
+        notif_net_fresh=1
+        notif_delivered=0
+        notif_retry_seconds=0
+        sync_status_notification "" "$notif_mode"
+        notif_net_fresh=0
+        notif_first=0
+        notif_age=0
+        if [ "$notif_delivered" != 1 ] && [ "${notif_suppressed:-0}" != 1 ]; then
+          if [ "${notif_retry_seconds:-0}" -gt 0 ]; then
+            notif_retry_wait=$notif_retry_seconds
+            notif_retry_delay=10
+          else
+            notif_retry_wait=$notif_retry_delay
+            if [ "$notif_retry_delay" -lt 300 ]; then
+              notif_retry_delay=$((notif_retry_delay * 2))
+              [ "$notif_retry_delay" -le 300 ] || notif_retry_delay=300
+            fi
+          fi
+          notif_age=$((notif_period - notif_retry_wait))
+          [ "$notif_age" -ge 0 ] || notif_age=0
+        else
+          notif_retry_wait=0
+          notif_retry_delay=10
+        fi
+      fi
+    else
+      notif_first=1
+      notif_age=0
+    fi
+
+    sup_was_running="$sup_running"
+    sup_sleep_interval=$(supervisor_next_wait "$sup_interval" "${notif_retry_wait:-0}" "$sup_notif")
+    supervisor_wait "$sup_sleep_interval"
   done
 }
 
@@ -4566,11 +5226,22 @@ notif_req_file="$notif_req_dir/action.req"
 notif_pid_file="$wg_data/notifwatch.pid"
 notif_conf_file="$wg_data/notification"
 notif_state_file="$wg_data/.notification_state"
+notif_install_retry_file="$wg_data/.companion_install_retry"
+notif_install_lock="$wg_data/.companion_install.lock"
+notif_install_failure_logged_file="$wg_data/.companion_install_failure_logged"
+notif_legacy_checked_file="$wg_data/.legacy_companion_checked"
+notif_blocked_file="$wg_data/.notification_blocked"
+notif_blocked_retry_file="$wg_data/.notification_blocked_retry"
+notif_companion_ready=0
+# Result codes set by the companion's ordered StatusReceiver.
+notif_result_posted=7135
+notif_result_blocked=7136
+notif_result_user_blocked=7137
 
 get_notification_enabled() {
   if [ -f "$notif_conf_file" ]; then
-    # Notifications are an opt-in feature.  Existing installations that have
-    # no preference must stay quiet until the user explicitly enables them.
+    # Notifications are opt-in for fresh installs. Explicit legacy upgrades
+    # are migrated by customize.sh before the old package is removed.
     NOTIFICATION_ENABLED=0
     # shellcheck disable=SC1090
     . "$notif_conf_file" 2>/dev/null
@@ -4584,47 +5255,128 @@ set_notification_enabled() {
   mkdir -p "$wg_data"
   printf 'NOTIFICATION_ENABLED=%s\n' "$1" > "$notif_conf_file"
   if [ "$1" = "1" ]; then
-    notif_ensure_daemon
-    sync_status_notification
+    notif_companion_ready=0
+    # Install and finish the first delivery before starting the watcher. This
+    # avoids two independent wgksu processes racing through PackageManager.
+    if ensure_companion_installed; then
+      sync_status_notification
+    fi
+    # Keep the watchers available to retry after a failed or competing install.
+    notif_ensure_all
   else
     notif_stop_daemon
-    rm -f "$notif_state_file"
+    # A concurrent enable owns the new state. Do not cancel its notification.
+    if notification_wanted; then
+      notif_ensure_all
+      return 0
+    fi
+    # The supervisor exits by itself if no tunnel/Auto-Tunnel needs it.
+    auto_tunnel_ensure_daemon
+    rm -f "$notif_state_file" "$notif_blocked_file" "$notif_blocked_retry_file"
     if command -v am >/dev/null 2>&1; then
       am broadcast --user 0 -n "${notif_pkg}/.StatusReceiver" -a "${notif_pkg}.CANCEL" >/dev/null 2>&1 || true
     fi
   fi
 }
 
-ensure_companion_installed() {
-  command -v pm >/dev/null 2>&1 || return 0
+# Keep lock acquisition and the PackageManager work in the same process tree.
+# mksh may close a descriptor when it starts an external command, so never
+# exec 8 here and then ask a separate flock process to use that descriptor.
+acquire_companion_install_lock() {
+  mkdir -p "$wg_data"
+  if "$busybox" --list 2>/dev/null | grep -qx flock; then
+    "$busybox" flock "$notif_install_lock" "$busybox" sh "$wgksu_self" notif-install-locked
+    return $?
+  fi
+  notif_system_flock=$(command -v flock 2>/dev/null || true)
+  if [ -n "$notif_system_flock" ]; then
+    "$notif_system_flock" "$notif_install_lock" sh "$wgksu_self" notif-install-locked
+    return $?
+  fi
+  # BusyBox without flock: a best-effort unlocked install is better than
+  # permanently suppressing notifications.
+  ensure_companion_installed_locked
+}
+
+companion_apk_stamp() {
+  cas_stamp=$(sha256sum "$1" 2>/dev/null | awk '{print $1}')
+  [ -n "$cas_stamp" ] || cas_stamp=$("$busybox" sha256sum "$1" 2>/dev/null | awk '{print $1}')
+  printf '%s\n' "$cas_stamp"
+}
+
+ensure_companion_installed_locked() {
+  if ! command -v pm >/dev/null 2>&1; then
+    [ ! -f "$wg_data/.companion_pending.apk" ] && [ ! -f "$notif_install_retry_file" ]
+    return $?
+  fi
+  [ "$notif_companion_ready" = 1 ] && return 0
   # Migrate installs from the original vendor-looking identifier. Android
   # treats package IDs as immutable, so it cannot be upgraded in-place.
-  if pm path --user 0 "$legacy_notif_pkg" 2>/dev/null | grep -q '^package:'; then
-    if command -v am >/dev/null 2>&1; then
-      am broadcast --user 0 -n "${legacy_notif_pkg}/.StatusReceiver" \
-        -a "${legacy_notif_pkg}.CANCEL" >/dev/null 2>&1 || true
+  # `pm` starts a JVM; only probe once (and again after any install, which is
+  # the only way this module could bring the legacy package back).
+  if [ ! -f "$notif_legacy_checked_file" ]; then
+    if pm path --user 0 "$legacy_notif_pkg" 2>/dev/null | grep -q '^package:'; then
+      if command -v am >/dev/null 2>&1; then
+        am broadcast --user 0 -n "${legacy_notif_pkg}/.StatusReceiver" \
+          -a "${legacy_notif_pkg}.CANCEL" >/dev/null 2>&1 || true
+      fi
+      pm uninstall "$legacy_notif_pkg" >/dev/null 2>&1 || true
     fi
-    pm uninstall "$legacy_notif_pkg" >/dev/null 2>&1 || true
+    mkdir -p "$wg_data"
+    : > "$notif_legacy_checked_file"
   fi
+  # Revisions before the package rename copied the legacy companion into the
+  # data directory. Installing that stale copy recreates the legacy package
+  # and never provides $notif_pkg, so only the module payload is a valid source.
+  rm -f "$wg_data/wgksu-status.apk"
   apk_src=""
-  if [ -f "$wg_data/wgksu-status.apk" ]; then
-    apk_src="$wg_data/wgksu-status.apk"
-  elif [ -f "$wg_module/companion/wgksu-status.apk" ]; then
-    apk_src="$wg_module/companion/wgksu-status.apk"
+  pending_apk="$wg_data/.companion_pending.apk"
+  active_apk="$wg_module/companion/wgksu-status.apk"
+  if [ -n "${WGKSU_COMPANION_APK:-}" ] && [ -f "$WGKSU_COMPANION_APK" ]; then
+    apk_src="$WGKSU_COMPANION_APK"
+  elif [ -f "$pending_apk" ]; then
+    apk_src="$pending_apk"
+    # The installer can run before the framework promotes its staged module
+    # directory. Retain the staged APK in data until the active payload matches
+    # it; then switch back to the module copy and discard the temporary backup.
+    if [ -f "$active_apk" ]; then
+      pending_stamp=$(companion_apk_stamp "$pending_apk")
+      active_stamp=$(companion_apk_stamp "$active_apk")
+      if [ -n "$pending_stamp" ] && [ "$pending_stamp" = "$active_stamp" ]; then
+        rm -f "$pending_apk"
+        apk_src="$active_apk"
+      fi
+    fi
+  elif [ -f "$active_apk" ]; then
+    apk_src="$active_apk"
   fi
 
   pkg_installed=0
-  pm path --user 0 "$notif_pkg" 2>/dev/null | grep -q '^package:' && pkg_installed=1
+  companion_package_present && pkg_installed=1
   apk_stamp=""
   if [ -n "$apk_src" ]; then
-    apk_stamp=$(sha256sum "$apk_src" 2>/dev/null | awk '{print $1}')
-    [ -n "$apk_stamp" ] || apk_stamp=$("$busybox" sha256sum "$apk_src" 2>/dev/null | awk '{print $1}')
+    apk_stamp=$(companion_apk_stamp "$apk_src")
   fi
   saved_stamp=$(cat "$wg_data/.companion_ver" 2>/dev/null || true)
 
   if [ "$pkg_installed" = "0" ] || { [ -n "$apk_stamp" ] && [ "$apk_stamp" != "$saved_stamp" ]; }; then
     [ -n "$apk_src" ] || return 1
+    # Do not hammer PackageManager when installation is denied or the APK is
+    # rejected. Retry once per minute, while still allowing a later permission
+    # or module update to recover automatically.
+    now=$(date +%s 2>/dev/null || echo 0)
+    if [ -f "$notif_install_retry_file" ]; then
+      read -r retry_stamp retry_after < "$notif_install_retry_file" || retry_stamp=""
+      case "$retry_after" in
+        ''|*[!0-9]*) retry_after=0 ;;
+      esac
+      if [ "$retry_stamp" = "$apk_stamp" ] && [ "$now" -lt "$retry_after" ]; then
+        return 1
+      fi
+    fi
     install_error=""
+    # Any install may (re)introduce a package; re-check the legacy ID next time.
+    rm -f "$notif_legacy_checked_file"
     if ! install_error=$(pm install -r -g "$apk_src" 2>&1); then
       if ! install_error=$(pm install -r "$apk_src" 2>&1); then
         # Debug/PR builds use ephemeral signing keys. If one is installed and
@@ -4632,24 +5384,93 @@ ensure_companion_installed() {
         # app rather than leaving notifications permanently unable to update.
         case "$install_error" in
           *INSTALL_FAILED_UPDATE_INCOMPATIBLE*)
-            pm uninstall "$notif_pkg" >/dev/null 2>&1 || return 1
-            pm install -g "$apk_src" >/dev/null 2>&1 || pm install "$apk_src" >/dev/null 2>&1 || return 1
+            pm uninstall "$notif_pkg" >/dev/null 2>&1 || {
+              wg_log notif "companion install failed while removing incompatible package: $install_error"
+              printf '%s %s\n' "$apk_stamp" "$((now + 60))" > "$notif_install_retry_file"
+              return 1
+            }
+            if ! pm install -g "$apk_src" >/dev/null 2>&1 && ! pm install "$apk_src" >/dev/null 2>&1; then
+              wg_log notif "companion reinstall failed after signer mismatch: $install_error"
+              printf '%s %s\n' "$apk_stamp" "$((now + 60))" > "$notif_install_retry_file"
+              return 1
+            fi
             ;;
-          *) return 1 ;;
+          *)
+            now=$(date +%s 2>/dev/null || echo 0)
+            wg_log notif "companion install failed: $install_error"
+            printf '%s %s\n' "$apk_stamp" "$((now + 60))" > "$notif_install_retry_file"
+            return 1
+            ;;
         esac
       fi
     fi
-    pm grant "$notif_pkg" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-    if command -v appops >/dev/null 2>&1; then
-      appops set "$notif_pkg" POST_NOTIFICATION allow >/dev/null 2>&1 || true
+    # PackageManager reports success for any valid APK. Require the receiver
+    # package itself; otherwise every later sync would reinstall the same APK
+    # while broadcasts keep targeting a package that does not exist.
+    if ! pm path --user 0 "$notif_pkg" 2>/dev/null | grep -q '^package:'; then
+      wg_log notif "companion APK did not install $notif_pkg: $apk_src"
+      printf '%s %s\n' "$apk_stamp" "$((now + 60))" > "$notif_install_retry_file"
+      return 1
     fi
+    rm -f "$notif_install_retry_file" "$notif_blocked_file"
+    grant_companion_notifications
+    # Android cancels the notifications of a replaced package. Make the next
+    # sync deliver the current state even if it has not changed.
+    rm -f "$notif_state_file"
     if command -v dumpsys >/dev/null 2>&1; then
       dumpsys deviceidle whitelist "+$notif_pkg" >/dev/null 2>&1 || true
     fi
     mkdir -p "$wg_data"
     [ -n "$apk_stamp" ] && printf '%s\n' "$apk_stamp" > "$wg_data/.companion_ver"
   fi
+  notif_companion_ready=1
   return 0
+}
+
+# A split APK may remain on disk for another Android user after user 0
+# uninstalls the package. PackageManager's user-0 view is the install receipt.
+companion_package_present() {
+  pm path --user 0 "$notif_pkg" 2>/dev/null | grep -q '^package:' && return 0
+  pm install-existing --user 0 "$notif_pkg" >/dev/null 2>&1 || true
+  pm path --user 0 "$notif_pkg" 2>/dev/null | grep -q '^package:'
+}
+
+notification_permission_user_decided() {
+  command -v dumpsys >/dev/null 2>&1 || return 1
+  dumpsys package "$notif_pkg" 2>/dev/null | awk '
+    /POST_NOTIFICATIONS/ { in_permission = 1 }
+    in_permission && /USER_SET|USER_FIXED/ { found = 1 }
+    in_permission && /\]/ { in_permission = 0 }
+    END { exit found ? 0 : 1 }
+  '
+}
+
+grant_companion_notifications() {
+  notification_permission_user_decided && return 1
+  pm grant "$notif_pkg" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  if command -v appops >/dev/null 2>&1; then
+    appops set "$notif_pkg" POST_NOTIFICATION allow >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
+ensure_companion_installed() {
+  if ! command -v pm >/dev/null 2>&1; then
+    [ ! -f "$wg_data/.companion_pending.apk" ] && [ ! -f "$notif_install_retry_file" ]
+    return $?
+  fi
+  [ "$notif_companion_ready" = 1 ] && return 0
+  if acquire_companion_install_lock; then
+    notif_companion_ready=1
+    rm -f "$notif_install_failure_logged_file"
+    return 0
+  fi
+  if [ ! -f "$notif_install_failure_logged_file" ]; then
+    wg_log notif "companion install check failed; will retry"
+    mkdir -p "$wg_data"
+    : > "$notif_install_failure_logged_file"
+  fi
+  return 1
 }
 
 primary_iface_name() {
@@ -4732,6 +5553,7 @@ get_notif_block_label() {
 
 sync_status_notification() {
   notif_toast="${1:-}"
+  notif_suppressed=0
   [ "${WGKSU_NO_NOTIF:-0}" = "1" ] && return 0
   command -v am >/dev/null 2>&1 || return 0
 
@@ -4740,8 +5562,25 @@ sync_status_notification() {
     return 0
   fi
 
+  # SharedPreferences and action.req both live in credential-encrypted
+  # storage. Defer without sampling the network or spending a delivery retry.
+  notif_read_ce_state
+  case "$ce_ready" in
+    false|0)
+      # Keep unlock checks independent of failed delivery backoff.
+      notif_retry_seconds=${notif_ce_delay:-10}
+      notif_ce_delay=$((notif_retry_seconds * 2))
+      [ "$notif_ce_delay" -le 60 ] || notif_ce_delay=60
+      notif_delivered=0
+      return 0
+      ;;
+  esac
+
+  notif_ce_delay=10
   load_status_strings
-  detect_network_state notification
+  # The supervisor daemon already sampled Wi-Fi/SIM state for this tick (or
+  # knows that the underlay has not changed). dumpsys is costly; reuse it.
+  [ "${notif_net_fresh:-0}" = 1 ] || detect_network_state notification
 
   n_iface=$(primary_iface_name 2>/dev/null || echo "wg0")
   n_state="stopped"
@@ -4770,20 +5609,49 @@ sync_status_notification() {
   # the poller. Explicit syncs and action toasts must always be delivered.
   n_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
   n_snapshot=$(printf '%s\n' "$n_boot" "$status_locale" "$n_state" "$n_iface" "$n_ip4" "$n_ip6" "$n_mtu" "$n_dns" "$n_net" "$n_blocked")
+  # A previous APK may have acknowledged the identical payload. Keep the
+  # installer reachable until this worker has checked the staged update.
   if [ "${2:-}" = changed ] && [ -z "$notif_toast" ] &&
+      { [ "$notif_companion_ready" = 1 ] ||
+        { [ ! -f "$wg_data/.companion_pending.apk" ] && [ ! -f "$notif_install_retry_file" ]; }; } &&
       [ "$n_snapshot" = "$(cat "$notif_state_file" 2>/dev/null)" ]; then
+    notif_delivered=1
     return 0
   fi
-  # The receiver uses credential-encrypted storage. Do not spend the
-  # delivery retry budget while boot_completed=1 but user 0 is locked.
-  ce_ready=$(getprop sys.user.0.ce_available 2>/dev/null)
-  case "$ce_ready" in
-    true|1) ;;
-    false|0) return 0 ;;
-    *) case "$(cmd activity get-started-user-state 0 2>/dev/null)" in
-         *RUNNING_LOCKED*|*RUNNING_UNLOCKING*|*BOOTING*) return 0 ;;
-       esac ;;
-  esac
+  if [ -f "$notif_blocked_file" ]; then
+    n_snapshot_key=$(printf '%s\n' "$n_snapshot" | cksum | awk '{print $1 ":" $2}')
+    read -r blocked_key blocked_until 2>/dev/null < "$notif_blocked_retry_file" || blocked_key=""
+    if [ "${blocked_until:-}" = user ]; then
+      if [ "${2:-}" = refresh ]; then
+        # A force-stopped companion can miss the unblock broadcast. Probe
+        # once without installing, granting permissions or changing app-ops.
+        [ "$(get_notification_enabled)" = 1 ] || return 0
+        notif_broadcast_update
+        if [ "$notif_result" = "$notif_result_posted" ]; then
+          notif_backoff=0; notif_skip=0
+          rm -f "$notif_blocked_file" "$notif_blocked_retry_file"
+          notif_cache_snapshot
+          return 0
+        fi
+        printf '%s user\n' "$n_snapshot_key" > "$notif_blocked_retry_file"
+      elif [ "$blocked_key" != "$n_snapshot_key" ]; then
+        blocked_until=0
+      fi
+      if [ "$blocked_until" = user ]; then
+        notif_suppressed=1
+        notif_delivered=0
+        return 0
+      fi
+    fi
+    case "${blocked_until:-}" in ''|*[!0-9]*) blocked_until=0 ;; esac
+    blocked_now=$(date +%s 2>/dev/null || echo 0)
+    if [ "$blocked_key" = "$n_snapshot_key" ] && [ "$blocked_now" -lt "$blocked_until" ]; then
+      notif_retry_seconds=$((blocked_until - blocked_now))
+      notif_delivered=0
+      return 0
+    fi
+    rm -f "$notif_blocked_retry_file"
+  fi
   if [ -n "${2:-}" ]; then
     retry_key="$ce_ready:$n_snapshot"
     if [ "$retry_key" != "${notif_retry_key:-}" ]; then
@@ -4803,9 +5671,66 @@ sync_status_notification() {
   # the user disabled while a sample (or companion install) was in progress.
   [ "$(get_notification_enabled)" = 1 ] || return 0
 
-  if am_result=$(am broadcast --user 0 --include-stopped-packages \
+  notif_broadcast_update
+  if [ "$notif_result" = "$notif_result_blocked" ]; then
+    # Honor USER_SET / USER_FIXED before attempting any permission repair.
+    if grant_companion_notifications; then
+      notif_toast=""
+      notif_broadcast_update
+    else
+      notif_result=$notif_result_user_blocked
+    fi
+  fi
+  case "$notif_result" in
+    "$notif_result_posted")
+      notif_backoff=0; notif_skip=0
+      rm -f "$notif_blocked_file" "$notif_blocked_retry_file"
+      notif_cache_snapshot
+      ;;
+    "$notif_result_blocked"|"$notif_result_user_blocked")
+      # A blocked status is not an ACK. Only a failed permission repair
+      # has a timer. Explicit blocks also allow a half-hourly probe.
+      rm -f "$notif_state_file"
+      notif_backoff=0; notif_skip=0
+      if [ ! -f "$notif_blocked_file" ]; then
+        wg_log notif "Android is blocking the status notification; allow notifications for the \"WireGuard\" app in system settings"
+        mkdir -p "$wg_data"
+        : > "$notif_blocked_file"
+      fi
+      n_snapshot_key=$(printf '%s\n' "$n_snapshot" | cksum | awk '{print $1 ":" $2}')
+      if [ "$notif_result" = "$notif_result_user_blocked" ]; then
+        blocked_until=user
+        notif_suppressed=1
+        notif_retry_seconds=0
+      else
+        blocked_now=$(date +%s 2>/dev/null || echo 0)
+        blocked_until=$((blocked_now + 300))
+        notif_retry_seconds=300
+      fi
+      printf '%s %s\n' "$n_snapshot_key" "$blocked_until" > "$notif_blocked_retry_file"
+      notif_delivered=0
+      ;;
+    *)
+      # No receiver ran: the companion was removed, disabled or is being
+      # replaced. Verify the installation again on the next attempt.
+      notif_companion_ready=0
+      if [ -z "${2:-}" ] || [ "${notif_backoff:-0}" = 1 ]; then
+        wg_log notif "companion did not acknowledge status notification (result=${notif_result:-none}); will retry"
+      fi
+      ;;
+  esac
+  # The supervisor already owns the action watcher. It must not respawn its
+  # parent if shutdown occurs between the liveness check and the broadcast.
+  [ -n "${2:-}" ] || notif_ensure_all
+  return 0
+}
+
+notif_broadcast_update() {
+  notif_result=""
+  am_result=$(am broadcast --user 0 --include-stopped-packages \
     -n "${notif_pkg}/.StatusReceiver" \
     -a "${notif_pkg}.UPDATE" \
+    --es result_protocol 2 \
     --es state "$n_state" \
     --es iface "$n_iface" \
     --es ip4 "$n_ip4" \
@@ -4814,20 +5739,17 @@ sync_status_notification() {
     --es dns "$n_dns" \
     --es net "$n_net" \
     --es blocked "$n_blocked" \
-    --es toast "$notif_toast" 2>&1) &&
-      printf '%s\n' "$am_result" | grep -Eq '^Broadcast completed: result=7135([,[:space:]]|$)'; then
-    notif_backoff=0; notif_skip=0
-    mkdir -p "$wg_data"
-    if printf '%s\n' "$n_snapshot" > "${notif_state_file}.tmp.$$"; then
-      mv -f "${notif_state_file}.tmp.$$" "$notif_state_file"
-    fi
-  elif [ -n "${2:-}" ] && [ "${notif_backoff:-0}" = 1 ]; then
-    wg_log notif "companion did not acknowledge status notification; will retry"
+    --es toast "$notif_toast" 2>&1) || return 0
+  notif_result=$(printf '%s\n' "$am_result" |
+    sed -n 's/^Broadcast completed: result=\([0-9][0-9]*\).*/\1/p' | head -1)
+}
+
+notif_cache_snapshot() {
+  notif_delivered=1
+  mkdir -p "$wg_data"
+  if printf '%s\n' "$n_snapshot" > "${notif_state_file}.tmp.$$"; then
+    mv -f "${notif_state_file}.tmp.$$" "$notif_state_file"
   fi
-  # The poller already belongs to notif-watch. It must not respawn its parent
-  # if shutdown occurs between the liveness check and the broadcast.
-  [ -n "${2:-}" ] || notif_ensure_daemon
-  return 0
 }
 
 try_am_start_webui() {
@@ -4975,12 +5897,19 @@ EOF
 
 handle_notif_action() {
   [ -f "$notif_req_file" ] || return 0
+  # Daemons are long-lived; follow a system language change for toasts.
+  status_locale_loaded=0
   proc_req="${notif_req_file}.proc.$$"
   mv -f "$notif_req_file" "$proc_req" 2>/dev/null || return 0
   act=$(head -1 "$proc_req" 2>/dev/null | tr -d '\r\n ')
   rm -f "$proc_req"
 
   case "$act" in
+    resync)
+      notif_skip=0; notif_backoff=0
+      rm -f "$notif_state_file" "$notif_blocked_file" "$notif_blocked_retry_file"
+      sync_status_notification "" initial
+      ;;
     open-panel)
       if ! open_webui_panel; then
         load_status_strings
@@ -5031,128 +5960,205 @@ handle_notif_action() {
 }
 
 notif_daemon_running() {
-  [ -f "$notif_pid_file" ] || return 1
-  old_pid=$(cat "$notif_pid_file" 2>/dev/null)
-  case "$old_pid" in
-    ""|*[!0-9]*) return 1 ;;
-  esac
-  kill -0 "$old_pid" 2>/dev/null || return 1
-  if [ -r "/proc/$old_pid/cmdline" ]; then
-    tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null | grep -q 'notif-watch' && return 0
-    return 1
-  fi
-  return 0
+  daemon_pid_alive "$notif_pid_file" notif-watch
 }
 
 notif_stop_daemon() {
-  [ -f "$notif_pid_file" ] || return 0
-  if notif_daemon_running; then
-    old_pid=$(cat "$notif_pid_file" 2>/dev/null)
-    kill "$old_pid" 2>/dev/null || true
-  fi
-  rm -f "$notif_pid_file"
+  daemon_stop_pidfile "$notif_pid_file" notif-watch
 }
 
 notif_ensure_daemon() {
   [ "${WGKSU_NO_DAEMON:-0}" = "1" ] && return 0
-  [ "${WGKSU_NO_NOTIF:-0}" = "1" ] && return 0
-  command -v am >/dev/null 2>&1 || return 0
-  if [ "$(get_notification_enabled)" != "1" ]; then
+  force_new_notif_watch=0
+  if ! notification_wanted; then
     notif_stop_daemon
+    notification_wanted || return 0
+    force_new_notif_watch=1
+  fi
+  notif_inotifyd_available || return 0
+  if [ "$force_new_notif_watch" != 1 ] && notif_daemon_running; then
     return 0
   fi
-  notif_daemon_running && return 0
-  nohup sh "$wgksu_self" notif-watch </dev/null >/dev/null 2>&1 &
+  # Never let an installer-only staging APK path leak into the long-lived
+  # watcher; after activation it should use the APK in the active module.
+  WGKSU_COMPANION_APK='' nohup sh "$wgksu_self" notif-watch </dev/null >/dev/null 2>&1 &
 }
 
-notif_status_watch() {
-  notif_status_parent="${1:-}"
-  case "$notif_status_parent" in
-    ""|*[!0-9]*) return 1 ;;
+# Start everything a notification-enabled device needs: the action watcher
+# and the supervisor that keeps the status current.
+notif_ensure_all() {
+  notif_ensure_daemon
+  auto_tunnel_ensure_daemon
+}
+
+notif_inotifyd_available() {
+  if "$busybox" --list 2>/dev/null | grep -qx inotifyd; then
+    notif_inotifyd=busybox
+    return 0
+  fi
+  # Android's toybox also ships inotifyd on most releases.
+  if command -v inotifyd >/dev/null 2>&1; then
+    notif_inotifyd=system
+    return 0
+  fi
+  return 1
+}
+
+# An unknown state must not delay directory discovery. Keep the old
+# best-effort delivery behavior on builds without either CE indicator.
+notif_read_ce_state() {
+  ce_ready=$(getprop sys.user.0.ce_available 2>/dev/null || true)
+  case "$ce_ready" in
+    true|1|false|0) ;;
+    *) case "$(cmd activity get-started-user-state 0 2>/dev/null)" in
+         *RUNNING_LOCKED*|*RUNNING_UNLOCKING*|*BOOTING*) ce_ready=false ;;
+         *RUNNING_UNLOCKED*) ce_ready=true ;;
+         *) ce_ready=unknown ;;
+       esac ;;
   esac
-  notif_poll_mode=initial
-  notif_last_poll_sig=""
-  notif_sample_tick=0
-  # Never take the tunnel transaction lock here: DNS resolution and route
-  # repair can wait on Android, while the notification must follow handoffs.
-  while kill -0 "$notif_status_parent" 2>/dev/null && [ "$(get_notification_enabled)" = 1 ]; do
-    # netd's default-network rules and link state change on handoffs without
-    # querying Android services. Periodically sample even a stable signature
-    # for SSID/SIM names, addresses and DNS changes on the same interface.
-    notif_poll_sig=$({ ip -4 rule show; ip -6 rule show; ip -o link show; } 2>/dev/null)
-    notif_sample_tick=$((notif_sample_tick + 1))
-    if [ "$notif_poll_mode" = initial ] || [ -z "$notif_poll_sig" ] ||
-        [ "$notif_poll_sig" != "$notif_last_poll_sig" ] || [ "$notif_sample_tick" -ge 3 ]; then
-      sync_status_notification "" "$notif_poll_mode"
-      notif_poll_mode=changed
-      notif_last_poll_sig="$notif_poll_sig"
-      notif_sample_tick=0
-    fi
-    sleep 3
-  done
+}
+
+# Reset after recovery or a real listener event.
+notif_watch_retry_reset() {
+  notif_dir_delay=10
+  notif_watch_retry_delay=1
+}
+
+notif_watch_retry_session() {
+  nrs_start="$1"
+  nrs_end="$2"
+  case "$nrs_start:$nrs_end" in *[!0-9:]*|:*) return 0 ;; esac
+  if [ "$nrs_end" -ge "$nrs_start" ] && [ $((nrs_end - nrs_start)) -ge 30 ]; then
+    notif_watch_retry_reset
+  fi
+}
+
+# Runs in a background subshell; exec so that $! is inotifyd itself and the
+# watcher's cleanup can kill it instead of orphaning it.
+notif_run_inotifyd() {
+  if [ "$notif_inotifyd" = busybox ]; then
+    # The companion writes action.tmp then atomically renames it to
+    # action.req. Watch moved-to (`y`), moved-from (`m`) and direct writes;
+    # without it successful atomic writes never wake this watcher.
+    exec "$busybox" inotifyd - "${notif_req_dir}:cnym"
+  else
+    exec inotifyd - "${notif_req_dir}:cnym"
+  fi
+}
+
+notif_watch_sleep() {
+  # Defer TERM only until EXIT cleanup can identify the new sleep child.
+  notif_stop_requested=0
+  trap 'notif_stop_requested=1' 15
+  sleep "$1" &
+  notif_sleep_pid=$!
+  trap 'exit 143' 15
+  [ "$notif_stop_requested" = 0 ] || exit 143
+  wait "$notif_sleep_pid" 2>/dev/null || true
+  notif_sleep_pid=""
 }
 
 cleanup_notif_watch() {
+  if [ -n "${notif_sleep_pid:-}" ]; then
+    kill "$notif_sleep_pid" 2>/dev/null || true
+    wait "$notif_sleep_pid" 2>/dev/null || true
+    notif_sleep_pid=""
+  fi
   if [ -n "${notif_inotify_pid:-}" ]; then
     kill "$notif_inotify_pid" 2>/dev/null || true
     wait "$notif_inotify_pid" 2>/dev/null || true
   fi
-  if [ -n "${notif_status_pid:-}" ]; then
-    kill "$notif_status_pid" 2>/dev/null || true
-    wait "$notif_status_pid" 2>/dev/null || true
-  fi
   [ -z "${notif_event_pipe:-}" ] || rm -f "$notif_event_pipe"
-  [ "$(cat "$notif_pid_file" 2>/dev/null)" != "$$" ] || rm -f "$notif_pid_file"
+  daemon_release_pidfile "$notif_pid_file"
 }
 
+# Handles notification button taps. It blocks in inotify and therefore costs
+# nothing while idle; status refreshes belong to the supervisor.
 notif_watch() {
+  notif_inotifyd_available || return 0
   mkdir -p "$wg_data"
-  if notif_daemon_running; then
-    return 0
-  fi
-  printf '%s\n' "$$" > "$notif_pid_file"
+  daemon_claim_pidfile "$notif_pid_file" notif-watch || return 0
   trap cleanup_notif_watch 0
   trap 'exit 129' 1
   trap 'exit 130' 2
   trap 'exit 143' 15
-  # Keep status sampling independent of the blocking inotify/action loop.
-  # It also runs when every tunnel is stopped and Auto-Tunnel is disabled.
-  sh "$wgksu_self" notif-status-watch "$$" </dev/null >/dev/null 2>&1 &
-  notif_status_pid=$!
   notif_event_pipe="$wg_data/.notif-events.$$"
+  notif_sleep_pid=""
   notif_inotify_pid=""
+  notif_inotifyd=""
+  notif_watch_retry_delay=1
+  notif_dir_delay=10
+  notif_inotifyd_available || exit 0
 
-  while [ "$(get_notification_enabled)" = "1" ]; do
+  while :; do
+    daemon_keep_pidfile "$notif_pid_file" notif-watch || exit 0
+    if ! notification_wanted; then
+      # Publish the exit before checking for a concurrent re-enable.
+      daemon_release_pidfile "$notif_pid_file"
+      notification_wanted || exit 0
+      daemon_claim_pidfile "$notif_pid_file" notif-watch || exit 0
+    fi
     if [ ! -d "$notif_req_dir" ]; then
-      sleep 2
+      notif_read_ce_state
+      # Only charge a missing directory to backoff after confirmed unlock.
+      case "$ce_ready" in
+        true|1) ;;
+        *)
+          notif_watch_retry_reset
+          notif_watch_sleep 10
+          continue
+          ;;
+      esac
+      notif_watch_sleep "$notif_dir_delay"
+      notif_dir_delay=$((notif_dir_delay * 2))
+      [ "$notif_dir_delay" -le 60 ] || notif_dir_delay=60
       continue
     fi
+    [ "$notif_dir_delay" = 10 ] || notif_watch_retry_reset
     [ -f "$notif_req_file" ] && handle_notif_action </dev/null
 
-    # Read events in this shell so shutdown can reap inotifyd and the poller.
+    # Read events in this shell so shutdown can reap inotifyd.
     # No hook scripts need to be executed from /data/adb.
-    if "$busybox" --list 2>/dev/null | grep -qx inotifyd &&
+    if [ -n "$notif_inotifyd" ] &&
         { [ -p "$notif_event_pipe" ] || mkfifo "$notif_event_pipe"; }; then
-      "$busybox" inotifyd - "${notif_req_dir}:cny" > "$notif_event_pipe" 2>/dev/null &
+      notif_inotify_started=$(date +%s 2>/dev/null || echo 0)
+      notif_run_inotifyd > "$notif_event_pipe" 2>/dev/null &
       notif_inotify_pid=$!
       while IFS= read -r _inotify_ev; do
+        notif_watch_retry_reset
+        daemon_keep_pidfile "$notif_pid_file" notif-watch || break
         # pm/am pass stdin through Binder. Keep the watcher's private FIFO in
         # this shell; system services must not inherit it or consume its events.
         [ -f "$notif_req_file" ] && handle_notif_action </dev/null
-        [ "$(get_notification_enabled)" = "1" ] || break
+        notification_wanted || break
       done < "$notif_event_pipe"
       kill "$notif_inotify_pid" 2>/dev/null || true
       wait "$notif_inotify_pid" 2>/dev/null || true
       notif_inotify_pid=""
-      sleep 0.5
+      notif_inotify_finished=$(date +%s 2>/dev/null || echo 0)
+      notif_watch_retry_session "$notif_inotify_started" "$notif_inotify_finished"
+      # inotifyd exits when the directory is removed (app data cleared or
+      # package reinstalled). Back off if a ROM's inotify implementation keeps
+      # failing immediately; never turn an unsupported watcher into a 1s poll.
+      if notification_wanted; then
+        notif_watch_sleep "$notif_watch_retry_delay"
+        if [ "$notif_watch_retry_delay" -lt 60 ]; then
+          notif_watch_retry_delay=$((notif_watch_retry_delay * 2))
+          [ "$notif_watch_retry_delay" -le 60 ] || notif_watch_retry_delay=60
+        fi
+      fi
     else
-      sleep 0.4
+      notif_watch_sleep "$notif_watch_retry_delay"
+      if [ "$notif_watch_retry_delay" -lt 60 ]; then
+        notif_watch_retry_delay=$((notif_watch_retry_delay * 2))
+        [ "$notif_watch_retry_delay" -le 60 ] || notif_watch_retry_delay=60
+      fi
     fi
   done
 }
 
 case "${1:-}" in
-  endpoint-route-lock-holder|tunnel-operation|notif-status-watch|resolve-endpoint) ;;
+  endpoint-route-lock-holder|tunnel-operation|notif-status-watch|resolve-endpoint|auto-tunnel-watch|notif-watch|daemon-claim-pidfile-locked) ;;
   *) load_status_strings ;;
 esac
 case "$1" in
@@ -5319,13 +6325,22 @@ case "$1" in
     handle_notif_action
     ;;
   notif-ensure)
-    notif_ensure_daemon
+    notif_ensure_all
     ;;
   notif-watch)
     notif_watch
     ;;
+  notif-install-locked)
+    ensure_companion_installed_locked
+    ;;
+  daemon-claim-pidfile-locked)
+    shift
+    daemon_pidfile_locked "$@"
+    ;;
   notif-status-watch)
-    notif_status_watch "$2"
+    # Removed: status polling is now part of the supervisor. Kept so a watcher
+    # from an older release that respawns its poller after upgrade is a no-op.
+    exit 0
     ;;
   list-wifi)
     list_saved_wifi_ssids

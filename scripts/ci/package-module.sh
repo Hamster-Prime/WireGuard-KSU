@@ -63,7 +63,7 @@ cp tools/tetherctl/MUSL-COPYRIGHT third-party-notices.txt
 
 zip -qr "$package_tmp" \
   META-INF webroot translations companion/wgksu-status.apk \
-  boot-completed.sh customize.sh uninstall.sh \
+  service.sh boot-completed.sh customize.sh uninstall.sh \
   wgksu wg wgksu-ra wgksu-policy scripts/tether6-check.sh TETHER6_CN.md third-party-notices.txt wg0.conf.example \
   module.prop
 

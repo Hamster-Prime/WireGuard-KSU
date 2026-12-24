@@ -3,6 +3,8 @@
 set -eu
 
 repo_dir=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+# Run product scripts under the shell being tested (defaults to sh).
+test_shell=${WGKSU_TEST_SHELL:-sh}
 test_tmp=$(mktemp -d)
 test_data="$test_tmp/data"
 test_module="$test_tmp/modules/WireGuard-KSU"
@@ -320,7 +322,7 @@ run_wgksu() {
     WGKSU_TEST_STATE="$test_state" \
     WGKSU_TEST_IP_LOG="$ip_log" \
     WGKSU_TEST_DESCRIPTION_FILE="$description_file" \
-    sh "$test_wgksu" "$@"
+    "$test_shell" "$test_wgksu" "$@"
 }
 
 # Set up dual-stack Android underlay tables (wlan0)

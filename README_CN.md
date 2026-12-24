@@ -129,7 +129,8 @@ KernelSU 下只有检测到已启用、未标记移除且提供 `metamount.sh` �
 模块通知和 Android 通知权限开启时，重启后首次解锁主用户即可自动恢复状态通知。
 即使隧道状态与重启前相同，也不需要手动停止或启动隧道。
 
-状态通知默认关闭，且不会随模块安装。需要时在 Root shell 中运行
+新安装时状态通知默认关闭，且不会随模块安装。升级旧版时，如果检测到旧通知 companion
+且尚无显式设置，会保留旧版的通知启用状态；显式关闭设置不会被覆盖。需要时在 Root shell 中运行
 `/data/adb/wireguard/wgksu notification enable`，这会安装可选 companion 并启用通知；
 同时需要允许 Android 通知权限。运行 `notification disable` 可关闭通知（保留 companion），
 `notification status` 可查看设置。启用后，重启并首次解锁主用户时会恢复通知。

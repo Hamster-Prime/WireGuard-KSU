@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta id="themeColorMeta" name="theme-color" content="#f2f2f7">
+<link rel="icon" href="data:,">
 <title>WireGuard</title>
 <style>
 :root {
@@ -14,7 +15,7 @@
   --surface-hover: #f5f5f8;
   --ink: #111114;
   --ink-2: #63636a;
-  --ink-3: #8e8e93;
+  --ink-3: #6e6e73;
   --sep: rgba(0, 0, 0, 0.08);
   --sep-strong: rgba(0, 0, 0, 0.14);
   --primary-bg: #111114;
@@ -48,8 +49,8 @@
     --surface-2: #222227;
     --surface-hover: #1c1c21;
     --ink: #f5f5f7;
-    --ink-2: #98989f;
-    --ink-3: #63636a;
+    --ink-2: #a4a4ac;
+    --ink-3: #8e8e96;
     --sep: rgba(255, 255, 255, 0.08);
     --sep-strong: rgba(255, 255, 255, 0.15);
     --primary-bg: #f5f5f7;
@@ -74,8 +75,8 @@
   --surface-2: #222227;
   --surface-hover: #1c1c21;
   --ink: #f5f5f7;
-  --ink-2: #98989f;
-  --ink-3: #63636a;
+  --ink-2: #a4a4ac;
+  --ink-3: #8e8e96;
   --sep: rgba(255, 255, 255, 0.08);
   --sep-strong: rgba(255, 255, 255, 0.15);
   --primary-bg: #f5f5f7;
@@ -95,17 +96,25 @@
 
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 
-html, body {
+html {
+  min-height: 100%;
+  font-size: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
   min-height: 100%;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--sans);
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overscroll-behavior-y: contain;
   touch-action: manipulation;
 }
+body.modal-open { overflow: hidden; }
 
 button, input, textarea {
   font: inherit;
@@ -124,6 +133,73 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   outline-offset: 2px;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Always-reachable privacy controls in the solid sticky header (no blur layer). */
+.privacy-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 50px;
+  margin-top: 2px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--sep);
+}
+
+.privacy-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  color: var(--ink-2);
+}
+
+.privacy-summary svg { flex-shrink: 0; }
+
+.privacy-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.2;
+}
+
+.privacy-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.privacy-temp-btn {
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.privacy-note, .editor-mode-note {
+  margin: 12px 12px 0;
+  font-size: 0.75rem;
+}
+
+.notice.neutral { background: var(--surface-2); color: var(--ink-2); }
+
 /* Header (opaque solid bg matches status bar seamlessly with zero GPU blur overhead) */
 .topbar {
   position: sticky;
@@ -135,17 +211,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 
 .topbar-inner {
-  max-width: 760px;
+  max-width: 820px;
   margin: 0 auto;
-  padding: 10px calc(16px + var(--safe-right)) 0 calc(16px + var(--safe-left));
+  padding: 8px calc(14px + var(--safe-right)) 0 calc(14px + var(--safe-left));
 }
 
 .topbar-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  height: 36px;
+  gap: 8px;
+  min-height: 44px;
 }
 
 .brand {
@@ -165,19 +241,25 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 
 .brand-name {
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 700;
   letter-spacing: -0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .header-status {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--ink-2);
   padding-left: 4px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .header-status.on { color: var(--green); }
 
@@ -195,19 +277,21 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .icon-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
 .icon-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
   display: inline-grid;
   place-items: center;
   color: var(--ink-2);
   background: transparent;
-  transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
 }
 .icon-btn:hover { background: var(--surface-2); color: var(--ink); }
 .icon-btn:active { transform: scale(0.93); }
@@ -221,8 +305,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .iface-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 10px 0 11px;
+  gap: 8px;
+  padding: 6px 0 10px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -232,16 +316,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 13px;
+  min-height: 44px;
+  padding: 8px 15px;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--ink-2);
   background: var(--surface-2);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
 }
 .iface-pill:active { transform: scale(0.96); }
 .iface-pill.active {
@@ -269,16 +353,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 
 .desktop-tab {
-  height: 32px;
+  min-height: 44px;
+  padding: 6px 10px;
   border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--ink-2);
-  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 .desktop-tab:hover { color: var(--ink); }
 .desktop-tab.active {
@@ -289,9 +374,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
 /* Main Container */
 .main {
-  max-width: 760px;
+  max-width: 820px;
   margin: 0 auto;
-  padding: 16px calc(16px + var(--safe-right)) calc(84px + var(--safe-bottom)) calc(16px + var(--safe-left));
+  padding: 14px calc(14px + var(--safe-right)) calc(88px + var(--safe-bottom)) calc(14px + var(--safe-left));
 }
 
 .panel { display: none; }
@@ -308,12 +393,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 .sec-head:first-child { margin-top: 2px; }
 .sec-title {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
   color: var(--ink-2);
 }
 .sec-meta {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -325,6 +410,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   border: 1px solid var(--sep);
   box-shadow: var(--sheet-shadow);
   overflow: hidden;
+  contain: layout style;
 }
 
 .sheet + .sheet { margin-top: 12px; }
@@ -368,19 +454,30 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 
 .cell-label {
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 500;
   color: var(--ink);
+  overflow-wrap: break-word;
 }
 .cell-label.muted {
   color: var(--ink-2);
   font-weight: 400;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.mask-nowrap { white-space: nowrap; word-break: normal; }
+.privacy-warn-text { color: var(--amber); font-weight: 500; }
+
+.peer-key-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .cell-sub {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--ink-2);
   line-height: 1.45;
 }
@@ -389,10 +486,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   min-width: 0;
   text-align: right;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
@@ -400,7 +498,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .mono {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   word-break: break-all;
 }
 
@@ -409,9 +507,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
+  padding: 3px 8px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -431,15 +529,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 
 .hero-name {
-  font-size: 21px;
+  font-size: 1.3125rem;
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
 .hero-meta {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--ink-2);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
@@ -466,13 +565,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--ink-2);
   margin-bottom: 3px;
 }
 
 .traffic-num {
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 700;
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
@@ -481,7 +580,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
 .traffic-rate {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--ink-3);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
@@ -500,17 +599,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  height: 44px;
-  padding: 0 14px;
+  min-height: 44px;
+  padding: 10px 14px;
   border-radius: var(--radius-ctrl);
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   font-weight: 600;
-  white-space: nowrap;
+  text-align: center;
+  line-height: 1.25;
   transition: opacity 0.14s ease, transform 0.12s ease, background-color 0.14s ease;
 }
 .btn:active:not(:disabled) { transform: scale(0.98); }
 .btn:disabled { opacity: 0.42; cursor: not-allowed; }
-.btn-sm { height: 36px; padding: 0 12px; font-size: 12.5px; border-radius: 9px; }
+.btn-sm { min-height: 44px; padding: 8px 14px; font-size: 0.78125rem; border-radius: 10px; }
 
 .btn-primary { background: var(--primary-bg); color: var(--primary-ink); }
 .btn-primary:hover:not(:disabled) { opacity: 0.88; }
@@ -544,19 +644,24 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .seg.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .seg.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .seg.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.seg.seg-wifi { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; }
+.seg.seg-wifi .seg-btn:nth-child(-n+3) { grid-column: span 2; }
+.seg.seg-wifi .seg-btn:nth-child(n+4) { grid-column: span 3; }
 
 .seg-btn {
-  height: 32px;
-  padding: 0 6px;
+  min-height: 44px;
+  padding: 6px 6px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
+  line-height: 1.2;
   color: var(--ink-2);
   text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow-wrap: break-word;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 .seg-btn.active {
   background: var(--seg-active);
@@ -564,41 +669,51 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   box-shadow: var(--seg-shadow);
 }
 
-/* Clean Native-Proportioned Toggle Switch (50x30) */
+/* Clean Native-Proportioned Toggle Switch (50x30 visual, 50x44 touch target) */
 .switch {
   position: relative;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   width: 50px;
-  height: 30px;
+  min-height: 44px;
   flex-shrink: 0;
   cursor: pointer;
 }
 .switch input {
   position: absolute;
+  inset: 0;
   opacity: 0;
-  width: 0;
-  height: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+  z-index: 1;
 }
 .switch-track {
   position: absolute;
-  inset: 0;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 30px;
+  transform: translateY(-50%);
   border-radius: 999px;
   background: var(--surface-2);
   transition: background-color 0.2s ease;
 }
 .switch-thumb {
   position: absolute;
-  top: 2px;
+  top: 50%;
   left: 2px;
   width: 26px;
   height: 26px;
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transform: translateY(-50%);
   transition: transform 0.2s cubic-bezier(0.25, 0.9, 0.3, 1);
 }
 .switch input:checked + .switch-track { background: var(--switch-on); }
-.switch input:checked ~ .switch-thumb { transform: translateX(20px); }
+.switch input:checked ~ .switch-thumb { transform: translate(20px, -50%); }
 .switch input:disabled + .switch-track,
 .switch input:disabled ~ .switch-thumb { opacity: 0.45; cursor: not-allowed; }
 .switch input:focus-visible + .switch-track { outline: 2px solid var(--ink); outline-offset: 2px; }
@@ -606,12 +721,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 /* Inputs & SSID Chips */
 .input {
   width: 100%;
-  height: 40px;
-  padding: 0 12px;
+  min-height: 44px;
+  padding: 8px 12px;
   border-radius: 10px;
   background: var(--surface-2);
   border: 1px solid transparent;
-  font-size: 13.5px;
+  font-size: 0.875rem;
   color: var(--ink);
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
@@ -634,15 +749,23 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   gap: 7px;
 }
 
+.auto-rules-wrap {
+  transition: opacity 0.16s ease;
+}
+.auto-rules-wrap.is-disabled {
+  opacity: 0.48;
+  pointer-events: none;
+}
+
 .ssid-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 8px 0 11px;
-  border-radius: 8px;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 2px 0 12px;
+  border-radius: 10px;
   background: var(--surface-2);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--ink);
   max-width: 100%;
@@ -653,13 +776,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   white-space: nowrap;
 }
 .ssid-chip button {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   color: var(--ink-2);
   flex-shrink: 0;
+  font-size: 1rem;
 }
 .ssid-chip button:hover { background: var(--red-soft); color: var(--red); }
 
@@ -667,12 +791,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
   border: 1px solid var(--sep-strong);
   background: transparent;
-  font-size: 12px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--ink-2);
   max-width: 100%;
@@ -700,7 +824,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 /* Code / Config / Logs */
 .code-block {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.65;
   padding: 14px 16px;
   overflow-x: auto;
@@ -724,21 +848,28 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   background: var(--surface);
   color: var(--ink);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 0.8125rem;
   line-height: 1.65;
   resize: vertical;
   display: block;
 }
 .editor:focus { outline: none; }
 
+/* Instant no-reflow shield while the WebView is backgrounded (recents snapshots). */
+html.privacy-backgrounded .editor,
+html.privacy-backgrounded .code-block,
+html.privacy-backgrounded .log-scroll { visibility: hidden; }
+
 .log-scroll {
   max-height: 420px;
   overflow-y: auto;
   padding: 12px 16px;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 0.75rem;
   line-height: 1.65;
   font-variant-numeric: tabular-nums;
+  contain: content;
+  -webkit-overflow-scrolling: touch;
 }
 .log-line { padding: 2px 0; word-break: break-word; }
 .log-ts { color: var(--ink-3); margin-right: 6px; }
@@ -800,14 +931,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  height: 48px;
+  min-height: 52px;
+  padding: 4px 2px;
+  border-radius: 12px;
   color: var(--ink-3);
-  font-size: 10.5px;
+  font-size: 0.6875rem;
   font-weight: 600;
   touch-action: manipulation;
-  transition: color 0.1s ease;
+  transition: color 0.1s ease, background-color 0.12s ease;
 }
-.bnav-btn.active { color: var(--ink); }
+.bnav-btn.active { color: var(--ink); background: var(--surface-2); }
 
 /* Modal / Bottom Sheet */
 .backdrop {
@@ -859,11 +992,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 13px;
+  min-height: 48px;
+  padding: 12px 14px;
   border-radius: 11px;
   background: var(--surface);
   border: 1px solid var(--sep);
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -895,10 +1029,27 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 @media (min-width: 681px) {
   .desktop-nav { display: grid; }
   .bottom-bar { display: none; }
-  .main { padding: 20px 16px 40px; }
+  .main { padding: 20px 24px 48px; }
+  .topbar-inner { padding: 10px 24px 0; }
   .backdrop { align-items: center; }
   .modal { margin-bottom: 0; }
   .toast { bottom: 24px; }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .topbar-inner { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 10px; padding-top: 3px; }
+  .topbar-row { grid-column: 1; grid-row: 1; }
+  .privacy-strip { grid-column: 1; grid-row: 2; margin: 0; min-height: 44px; padding-top: 0; padding-bottom: 0; }
+  .iface-bar { grid-column: 1; grid-row: 3; padding: 2px 0 4px; }
+  .desktop-nav { grid-column: 1; grid-row: 4; margin-bottom: 2px; }
+  .main { padding-top: 10px; }
+}
+
+@media (max-height: 500px) and (orientation: landscape) and (min-width: 681px) {
+  .topbar-inner { grid-template-columns: minmax(0, 1fr) minmax(300px, 350px); }
+  .privacy-strip { grid-column: 2; grid-row: 1; min-width: 0; }
+  .iface-bar { grid-column: 1; grid-row: 2; }
+  .desktop-nav { grid-column: 2; grid-row: 2; margin-bottom: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -928,6 +1079,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       </div>
     </div>
 
+    <div class="privacy-strip" id="privacyStrip">
+      <div class="privacy-summary">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9.5 12.2 11.3 14l3.5-3.8"/></svg>
+        <span id="redactionTitle" class="privacy-title" data-i18n="redactTitle">Sensitive data masking</span>
+        <span id="redactionStatusText" class="tag green" aria-live="polite">On</span>
+      </div>
+      <span id="redactionDescription" class="sr-only">Sensitive data masking is enabled.</span>
+      <div class="privacy-controls">
+        <button id="tempRevealBtn" class="btn btn-secondary btn-sm privacy-temp-btn" type="button" aria-pressed="false" data-i18n="btnTempReveal">Reveal 30s</button>
+      </div>
+    </div>
+
     <div id="ifaceBar" class="iface-bar" role="tablist" aria-label="Interfaces"></div>
 
     <nav class="desktop-nav" role="tablist" aria-label="Navigation">
@@ -943,23 +1106,23 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   <div id="bridgeNotice" class="notice error" style="display:none"></div>
 
   <!-- TAB 1: OVERVIEW -->
-  <section id="panel-overview" class="panel active">
+  <section id="panel-overview" class="panel active" role="tabpanel">
     <div id="overviewBody"></div>
   </section>
 
   <!-- TAB 2: AUTO-TUNNEL & INTERFACE AUTOMATION -->
-  <section id="panel-auto" class="panel">
+  <section id="panel-auto" class="panel" role="tabpanel">
     <div id="autoBody"></div>
   </section>
 
   <!-- TAB 3: CONFIG -->
-  <section id="panel-config" class="panel">
+  <section id="panel-config" class="panel" role="tabpanel">
     <div id="configHint" style="display:none"></div>
 
     <div class="sec-head">
       <span class="sec-title" id="configFileTitle" data-i18n="configTitle">Configuration</span>
       <div class="icon-actions">
-        <button id="toggleSecretBtn" class="icon-btn" type="button" aria-label="Toggle secrets">
+        <button id="toggleSecretBtn" class="icon-btn" type="button" aria-label="Toggle secrets" aria-pressed="false">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
         </button>
         <button id="copyConfigBtn" class="icon-btn" type="button" aria-label="Copy config">
@@ -973,6 +1136,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
     <div class="sheet">
       <div id="configViewWrap">
+        <div id="configPreviewBanner" class="notice ok privacy-note" role="status">Redacted read-only preview</div>
         <div id="configView" class="code-block" data-i18n="loading">Loading...</div>
         <div class="sheet-pad" style="border-top:1px solid var(--sep)">
           <div class="btn-grid-1">
@@ -982,7 +1146,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       </div>
 
       <div id="configEditWrap" style="display:none">
-        <textarea id="configEditor" class="editor" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+        <div id="editorModeBanner" class="notice warn editor-mode-note" role="note" data-i18n="editorRealNote">Real config editor (unredacted): Save writes only the exact text in this editor, never preview masks.</div>
+        <textarea id="configEditor" class="editor" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
         <div id="editorValidationWrap" style="display:none;padding:0 16px 12px">
           <div id="editorValidation" class="notice warn" style="margin-bottom:0"></div>
         </div>
@@ -1009,24 +1174,28 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         </div>
       </div>
       <div id="keyResult" style="display:none;border-top:1px solid var(--sep)">
-        <div id="keyPrivRow" class="cell clickable">
+        <div id="keyPrivRow" class="cell clickable" role="button" tabindex="0">
           <span class="cell-label muted" data-i18n="privateKey">Private Key</span>
           <span id="keyPriv" class="cell-val mono"></span>
         </div>
-        <div id="keyPubRow" class="cell clickable">
+        <div id="keyPubRow" class="cell clickable" role="button" tabindex="0">
           <span class="cell-label muted" data-i18n="publicKey">Public Key</span>
           <span id="keyPub" class="cell-val mono"></span>
+        </div>
+        <div class="sheet-pad" style="border-top:1px solid var(--sep)">
+          <div class="cell-sub" id="keyResultHint" style="margin-bottom:8px"></div>
+          <button id="keyRevealBtn" class="btn btn-secondary btn-sm" type="button" style="width:100%" aria-pressed="false" data-i18n="btnTempReveal">Reveal 30s</button>
         </div>
       </div>
     </div>
   </section>
 
   <!-- TAB 4: LOGS & DIAGNOSTICS -->
-  <section id="panel-logs" class="panel">
-    <div class="seg cols-3" id="logSubTabs" style="margin-bottom:14px">
-      <button class="seg-btn active" type="button" data-logtab="diag" data-i18n="diagTab">Diagnostics</button>
-      <button class="seg-btn" type="button" data-logtab="runtime" data-i18n="runtimeLogTitle">Runtime Log</button>
-      <button class="seg-btn" type="button" data-logtab="dns" data-i18n="reresolveLog">DNS Log</button>
+  <section id="panel-logs" class="panel" role="tabpanel">
+    <div class="seg cols-3" id="logSubTabs" role="tablist" style="margin-bottom:14px">
+      <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-logtab="diag" data-i18n="diagTab">Diagnostics</button>
+      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-logtab="runtime" data-i18n="runtimeLogTitle">Runtime Log</button>
+      <button class="seg-btn" type="button" role="tab" aria-selected="false" data-logtab="dns" data-i18n="reresolveLog">DNS Log</button>
     </div>
 
     <div id="logPanelDiag"></div>
@@ -1094,22 +1263,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     <div class="sheet" style="margin-bottom:14px">
       <div class="cell">
         <div class="cell-left">
-          <div class="cell-label" data-i18n="notifToggleText">Status bar notification</div>
+          <div class="cell-label" id="notifToggleText" data-i18n="notifToggleText">Status bar notification</div>
           <div class="cell-sub" data-i18n="notifHint">Shows live tunnel status with one-tap start/stop and panel shortcut.</div>
         </div>
         <label class="switch">
-          <input type="checkbox" id="notifToggle" checked>
+          <input type="checkbox" id="notifToggle" checked aria-labelledby="notifToggleText">
           <span class="switch-track"></span>
           <span class="switch-thumb"></span>
         </label>
       </div>
       <div class="cell">
         <div class="cell-left">
-          <div class="cell-label" data-i18n="cmdMountToggleText">Mount wg / wgksu commands</div>
+          <div class="cell-label" id="cmdMountToggleText" data-i18n="cmdMountToggleText">Mount wg / wgksu commands</div>
           <div id="commandMountHint" class="cell-sub" data-i18n="cmdMountHint">Adds wg and wgksu to /system/bin.</div>
         </div>
         <label class="switch">
-          <input type="checkbox" id="commandMountToggle" disabled>
+          <input type="checkbox" id="commandMountToggle" disabled aria-labelledby="cmdMountToggleText">
           <span class="switch-track"></span>
           <span class="switch-thumb"></span>
         </label>
@@ -1120,6 +1289,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       <span class="sec-title" data-i18n="uiSettingsTitle">WebUI Preferences</span>
     </div>
     <div class="sheet">
+      <div class="cell">
+        <div class="cell-left">
+          <div class="cell-label" id="redactSettingLabel" data-i18n="redactTitle">Sensitive data masking</div>
+          <div class="cell-sub" id="redactSettingHint">Masks sensitive data and saves this preference on this device.</div>
+          <div class="cell-sub privacy-warn-text" id="redactOffNotice" style="display:none">Sensitive data is shown in plain text.</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="redactionToggle" role="switch" checked aria-checked="true" aria-labelledby="redactSettingLabel" aria-describedby="redactSettingHint redactOffNotice">
+          <span class="switch-track"></span>
+          <span class="switch-thumb"></span>
+        </label>
+      </div>
       <div class="cell stack">
         <div class="cell-label" data-i18n="refreshIntervalLabel">Auto Refresh</div>
         <div class="seg cols-4" id="refreshSeg">
@@ -1213,25 +1394,84 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   // Linux interface names are at most IFNAMSIZ-1 (15) bytes. Keep the
   // allow-list shell-safe while accepting the dot used by valid Android names.
   const IFACE_RE = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,14}$/;
+  const REDACT_STORAGE_KEY = 'wgksu_redact';
+  const REVEAL_TTL_MS = 30000;
+  const MASK_TOKEN = '••••••••';
+  const MASK_KEY = '••••••••••••';
+  const MASK_IP4 = '•••.•••.•••.•••';
+  const MASK_IP6 = '••••::••••';
+  const MASK_PORT = '••••';
+  const MASK_ENDPOINT = `${MASK_TOKEN}:${MASK_PORT}`;
 
   const FALLBACK_I18N = {
     appTitle: 'WireGuard', checking: 'Checking', loading: 'Loading...',
-    runningStatus: 'Running', stoppedStatus: 'Stopped', noConfigs: 'No configs'
+    runningStatus: 'Running', stoppedStatus: 'Stopped', noConfigs: 'No configs',
+    btnShowSecrets: 'Show Secrets', btnHideSecrets: 'Hide Secrets',
+    redactTitle: 'Sensitive data masking',
+    redactBadgeOn: 'On', redactBadgeOff: 'Off', redactBadgeTemp: 'Temp view',
+    redactOnDesc: 'Masks keys, endpoints, IPs, DNS and SSIDs. Saved locally; status and traffic stay visible.',
+    redactOffDesc: 'Masking is off in your saved preference and stays off after reload.',
+    redactTempDesc: 'Masking stays on elsewhere. Only the current section is temporarily visible and auto-hides in 30 seconds.',
+    btnTempReveal: 'Reveal 30s', btnHideNow: 'Hide now',
+    redactOffWarning: 'Sensitive data is shown in plain text.',
+    redactTempDisabledHint: 'Temporary view is available only while masking is on.',
+    redactPersistFailed: 'Could not access local storage; masking stays enabled.',
+    previewMaskedNote: 'Redacted preview (read-only): masks are never written to files or the editor.',
+    previewTempNote: 'Temporary plaintext preview (read-only): auto-hides after 30s and is never written back.',
+    previewUnmaskedNote: 'Plaintext preview (read-only): the persistent masking switch is off. Turn it on in Settings to mask again.',
+    editorRealNote: 'Real config editor (unredacted): Save writes only the exact text in this editor, never preview masks.',
+    maskInEditorError: 'Mask characters were detected and saving was blocked. Enter real values and remove all mask characters.',
+    revealToCopyToast: 'Sensitive data is masked. Use “Reveal 30s” to view and copy it.',
+    copiedMaskedToast: 'Copied redacted text',
+    keysMaskedHint: 'Generated keys are masked. Reveal only inside this keypair box when needed.',
+    keysTempHint: 'Keys are visible only in this keypair box and auto-hide in 30 seconds.',
+    btnCopyMasked: 'Copy redacted config'
   };
 
   let translations = { ...FALLBACK_I18N };
   let cbSeq = 0;
   let toastTimer = null;
   let pollTimer = null;
+  let revealTimer = null;
+  let editorDebounce = null;
+  let logFilterDebounce = null;
   let inFlight = false;
   let queued = false;
   let lastInteractAt = 0;
   let lastFullSyncAt = 0;
+  let lastModalTrigger = null;
+  let literalReCacheKey = '';
+  let literalReCache = null;
   // Monotonically invalidate snapshots when the selected interface changes.
   // Without this guard a slower request for the previous interface can overwrite
   // the user's newer selection when it completes.
   let snapshotGeneration = 0;
 
+  function safeStorageGet(key, fallback) {
+    try {
+      const value = window.localStorage.getItem(key);
+      return value === null ? fallback : value;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function safeStorageSet(key, value) {
+    try {
+      window.localStorage.setItem(key, String(value));
+    } catch {}
+  }
+
+  function readInitialRedaction() {
+    try {
+      // Read-only bootstrap: only an explicit stored '0' disables masking.
+      return window.localStorage.getItem(REDACT_STORAGE_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  }
+
+  const storedRefreshMs = Number(safeStorageGet('wgksu_refresh', '5000'));
   const state = {
     tab: 'overview',
     logTab: 'diag',
@@ -1240,7 +1480,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     currentIface: '',
     snapshot: null,
     editing: false,
-    showSecrets: false,
+    redact: readInitialRedaction(),
+    revealScope: '',
+    revealUntil: 0,
     busyAction: '',
     savedWifi: null,
     savedWifiLoading: false,
@@ -1248,19 +1490,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     mount: { loaded: false, saving: false, available: false, enabled: false, error: false },
     rates: { iface: '', ts: 0, rx: 0, tx: 0, rxRate: 0, txRate: 0, peers: {} },
     prefs: {
-      refreshMs: parseInt(localStorage.getItem('wgksu_refresh') || '5000', 10),
-      theme: localStorage.getItem('wgksu_theme') || 'auto',
-      lang: localStorage.getItem('wgksu_lang') || 'auto'
+      refreshMs: [0, 5000, 10000, 30000].includes(storedRefreshMs) ? storedRefreshMs : 5000,
+      theme: safeStorageGet('wgksu_theme', 'auto'),
+      lang: safeStorageGet('wgksu_lang', 'auto')
     },
-    cache: { strip: '', overview: '', overviewStruct: '', auto: '', config: '', runtimeLog: '', dnsLog: '', diag: '' },
+    cache: { headerStatus: '', strip: '', overview: '', overviewStruct: '', auto: '', config: '', runtimeLog: '', dnsLog: '', diag: '' },
     lastGenKeys: null
   };
+  // Persistent preference is read-only at startup: localStorage '0' means off,
+  // while missing, malformed or unreadable storage all default to masked.
 
   // --- Built-in Offline KernelSU / APatch Bridge (Zero CDN) ---
   function execBridge(command, options = {}) {
-    if (typeof window.__WGKSU_MOCK_EXEC__ === 'function') {
-      return Promise.resolve(window.__WGKSU_MOCK_EXEC__(command, options));
-    }
     return new Promise((resolve, reject) => {
       if (typeof window.ksu === 'undefined' || typeof window.ksu.exec !== 'function') {
         reject(new Error('BRIDGE_UNAVAILABLE'));
@@ -1281,10 +1522,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   }
 
   async function run(cmd, timeoutMs = 15000) {
+    let timer = null;
     try {
       const p = execBridge(cmd);
       const r = timeoutMs > 0
-        ? await Promise.race([p, new Promise((res) => setTimeout(() => res({ errno: -2, stdout: '', stderr: 'TIMEOUT' }), timeoutMs))])
+        ? await Promise.race([p, new Promise((res) => {
+            timer = setTimeout(() => res({ errno: -2, stdout: '', stderr: 'TIMEOUT' }), timeoutMs);
+          })])
         : await p;
       return {
         errno: r && typeof r.errno === 'number' ? r.errno : -1,
@@ -1293,6 +1537,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       };
     } catch (err) {
       return { errno: -1, stdout: '', stderr: err && err.message ? err.message : String(err) };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   }
 
@@ -1300,7 +1546,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   function t(key, vars = {}) {
     let text = translations[key] ?? FALLBACK_I18N[key] ?? key;
     for (const [k, v] of Object.entries(vars)) {
-      text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
+      text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), () => String(v));
     }
     return text;
   }
@@ -1333,12 +1579,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
   }
 
-  async function copyText(text) {
+  async function copyText(text, options = {}) {
     if (!text) return;
+    const okMessage = options.masked ? t('copiedMaskedToast') : t('copiedToast');
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
-        toast(t('copiedToast'));
+        toast(okMessage);
         return;
       }
     } catch {}
@@ -1352,7 +1599,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       ta.select();
       const ok = document.execCommand('copy');
       document.body.removeChild(ta);
-      toast(ok ? t('copiedToast') : t('copyFailed'), !ok);
+      toast(ok ? okMessage : t('copyFailed'), !ok);
     } catch {
       toast(t('copyFailed'), true);
     }
@@ -1386,8 +1633,436 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     return { label, state: sec < 180 ? 'active' : 'idle' };
   }
 
-  function shortKey(k) {
-    return k && k.length > 22 ? `${k.slice(0, 12)}…${k.slice(-8)}` : (k || '');
+  // --- Display-only Sensitive Data Redaction ---
+  // Raw values stay in JS state (and in the explicitly unredacted editor while
+  // editing). They are never placed in masked DOM text, attributes, or tooltips.
+  function isValidIpv4(value) {
+    const parts = String(value || '').split('.');
+    return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+  }
+
+  function isValidIpv6(value) {
+    const s = String(value || '').split('%')[0];
+    if (!s || !s.includes(':') || s.includes(':::')) return false;
+    const halves = s.split('::');
+    if (halves.length > 2) return false;
+    const countGroups = (part) => {
+      if (!part) return 0;
+      const items = part.split(':');
+      let n = 0;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.includes('.')) {
+          if (i !== items.length - 1 || !isValidIpv4(item)) return -1;
+          n += 2;
+        } else {
+          if (!/^[0-9A-Fa-f]{1,4}$/.test(item)) return -1;
+          n += 1;
+        }
+      }
+      return n;
+    };
+    if (halves.length === 2) {
+      const a = countGroups(halves[0]), b = countGroups(halves[1]);
+      return a >= 0 && b >= 0 && a + b <= 7;
+    }
+    return countGroups(s) === 8;
+  }
+
+  function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function endpointHostOf(endpoint) {
+    const s = String(endpoint || '').trim();
+    if (!s || s === '(none)') return '';
+    const bracket = s.match(/^\[([^\]]+)\](?::\d+)?$/);
+    if (bracket) return bracket[1];
+    const firstColon = s.indexOf(':');
+    const lastColon = s.lastIndexOf(':');
+    if (firstColon > 0 && firstColon === lastColon && /^\d+$/.test(s.slice(lastColon + 1))) {
+      return s.slice(0, lastColon);
+    }
+    return s;
+  }
+
+  function maskIpValue(value) {
+    const s = String(value || '').trim();
+    const slash = s.indexOf('/');
+    const host = slash >= 0 ? s.slice(0, slash) : s;
+    const rawPfx = slash >= 0 ? s.slice(slash + 1) : '';
+    const maxPfx = host.includes(':') ? 128 : 32;
+    const pfx = slash >= 0 && /^\d{1,3}$/.test(rawPfx) && Number(rawPfx) <= maxPfx ? `/${rawPfx}` : '';
+    if (isValidIpv4(host)) return `${MASK_IP4}${pfx}`;
+    if (isValidIpv6(host)) return `${MASK_IP6}${pfx}`;
+    return MASK_TOKEN;
+  }
+
+  function maskIpList(list) {
+    return (Array.isArray(list) ? list : []).filter(Boolean).map(maskIpValue).join(', ');
+  }
+
+  function maskDnsValue(value) {
+    return String(value || '').split(',').map((s) => s.trim()).filter(Boolean)
+      .map((token) => (isValidIpv4(token.split('/')[0]) || isValidIpv6(token.split('/')[0])) ? maskIpValue(token) : MASK_TOKEN)
+      .join(', ');
+  }
+
+  function maskAllowedIpsValue(value) {
+    return String(value || '').split(',').map((s) => s.trim()).filter(Boolean).map((cidr) => {
+      // Universal defaults describe routing policy, not a private network.
+      if (cidr === '0.0.0.0/0' || cidr === '::/0') return cidr;
+      return maskIpValue(cidr);
+    }).join(', ');
+  }
+
+  function maskEndpointValue(value) {
+    const s = String(value || '').trim();
+    if (!s || s === '(none)') return s;
+    if (/^\[[^\]]+\]:\d{1,5}$/.test(s)) return MASK_ENDPOINT;
+    const host = endpointHostOf(s);
+    if (host && s.slice(s.lastIndexOf(':') + 1) !== s && /:\d{1,5}$/.test(s)) return MASK_ENDPOINT;
+    if (isValidIpv4(host)) return MASK_IP4;
+    if (isValidIpv6(host)) return MASK_IP6;
+    return MASK_TOKEN;
+  }
+
+  function looksLikeEndpointToken(token) {
+    const s = String(token || '').replace(/[.,;]+$/, '');
+    if (!s || /^(?:IPv[46]|route|routes|ready)$/i.test(s)) return false;
+    if (/:\d{1,5}$/.test(s) || s.startsWith('[')) return true;
+    if (isValidIpv4(s) || isValidIpv6(s) || /^localhost$/i.test(s)) return true;
+    return /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(s);
+  }
+
+  function maskHostPortMatches(text) {
+    let out = text.replace(/(^|[^0-9A-Za-z.])((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})(?![0-9A-Za-z])/g, (m, pre, host, port) => {
+      return isValidIpv4(host) && Number(port) <= 65535 ? `${pre}${MASK_ENDPOINT}` : m;
+    });
+    out = out.replace(/(^|[^0-9A-Za-z])\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?/g, (m, pre, host, port) => {
+      if (!isValidIpv6(host) || (port !== undefined && Number(port) > 65535)) return m;
+      return port !== undefined ? `${pre}${MASK_ENDPOINT}` : `${pre}[${MASK_TOKEN}]`;
+    });
+    out = out.replace(/(^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9.-]{0,252}):(\d{1,5})(?![0-9A-Za-z])/g, (m, pre, host, port) => {
+      if (Number(port) > 65535 || host.endsWith('.') || host.includes('..')) return m;
+      return `${pre}${MASK_ENDPOINT}`;
+    });
+    return out;
+  }
+
+  function collectSensitiveLiterals() {
+    const values = new Set();
+    const generic = new Set(['(none)', 'none', 'default', 'unknown', 'off', 'on', 'ignore']);
+    const add = (value, minLen = 4) => {
+      const s = String(value || '').trim();
+      if (s.length >= minLen && !generic.has(s.toLowerCase()) && !s.startsWith('REPLACE_WITH_')) values.add(s);
+    };
+    const addEndpoint = (ep) => {
+      const s = String(ep || '').trim();
+      if (!s || s === '(none)') return;
+      add(endpointHostOf(s), 3);
+    };
+    const snap = state.snapshot;
+    if (snap) {
+      add(snap.publicKey, 6);
+      (snap.addr4 || []).forEach((a) => add(a.split('/')[0], 4));
+      (snap.addr6 || []).forEach((a) => add(a.split('/')[0], 3));
+      for (const pk of (snap.wgDump && snap.wgDump.peerOrder) || []) add(pk, 6);
+      for (const [pk, p] of Object.entries((snap.wgDump && snap.wgDump.peers) || {})) {
+        add(pk, 6);
+        if (p) addEndpoint(p.endpoint);
+      }
+      for (const p of (snap.wgShow && snap.wgShow.peers) || []) {
+        if (p) {
+          add(p.publicKey, 6);
+          addEndpoint(p.endpoint);
+        }
+      }
+      if (snap.dnsStatus) {
+        add(snap.dnsStatus.dns4, 4);
+        add(snap.dnsStatus.dns6, 3);
+        (snap.dnsStatus.servers || []).forEach((s) => add(s, 4));
+      }
+      if (snap.net) {
+        add(snap.net.wifiSsid, 3);
+        add(snap.net.sim1Name, 3);
+        add(snap.net.sim2Name, 3);
+      }
+      (snap.autoSsids || []).forEach((s) => add(s, 3));
+      for (const line of String(snap.conf || '').split('\n')) {
+        const m = line.match(/^\s*(PrivateKey|PresharedKey|PublicKey)\s*=\s*(\S+)/i);
+        if (m) add(m[2], 6);
+        const ep = line.match(/^\s*Endpoint\s*=\s*([^\s#]+)/i);
+        if (ep) addEndpoint(ep[1]);
+        const dns = line.match(/^\s*DNS\s*=\s*([^\n#]+)/i);
+        if (dns) dns[1].split(',').forEach((token) => add(token, 4));
+      }
+    }
+    if (state.autoDraft && (!snap || !state.autoDraft.iface || state.autoDraft.iface === snap.cur)) {
+      (state.autoDraft.ssids || []).forEach((s) => add(s, 3));
+    }
+    if (Array.isArray(state.savedWifi)) state.savedWifi.forEach((s) => add(s, 3));
+    if (state.lastGenKeys) {
+      add(state.lastGenKeys.priv, 6);
+      add(state.lastGenKeys.pub, 6);
+    }
+    return [...values].sort((a, b) => b.length - a.length);
+  }
+
+  function getSensitiveLiteralRe() {
+    const literals = collectSensitiveLiterals();
+    const sig = JSON.stringify(literals);
+    if (sig === literalReCacheKey) return literalReCache;
+    literalReCacheKey = sig;
+    literalReCache = literals.length ? new RegExp(literals.map(escapeRegExp).join('|'), 'g') : null;
+    return literalReCache;
+  }
+
+  function redactWithLiteralRe(input, literalRe) {
+    let out = String(input ?? '');
+    out = out.replace(/("?\b(?:PrivateKey|PresharedKey|PublicKey|private[_ -]key|public[_ -]key|preshared[-_ ]key)"?\s*[:=]\s*"?)([^"\s,;}]+)"?/gi, (m, pre) => `${pre}${MASK_KEY}`);
+    out = out.replace(/(\bkey\s*[:=]\s*"?)([A-Za-z0-9+/=_-]{16,})"?/gi, (m, pre) => `${pre}${MASK_KEY}`);
+    out = out.replace(/^(\s*peer\s*:\s*)\S+/gim, (m, pre) => `${pre}${MASK_KEY}`);
+    out = out.replace(/\b(peer\s+)([A-Za-z0-9+/]{20,}={0,2})(?![A-Za-z0-9+/=])/gi, (m, pre) => `${pre}${MASK_KEY}`);
+    out = out.replace(/(^|[^A-Za-z0-9+/])([A-Za-z0-9+/]{43}={1,2}|[A-Za-z0-9+/]{44})(?![A-Za-z0-9+/=])/g, (m, pre) => `${pre}${MASK_KEY}`);
+
+    out = maskHostPortMatches(out);
+    out = out.replace(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+:\s*)(\S+)(\s+\S+\s*->\s*\S+\s*)$/gm, (m, pre, host, post) => `${pre}${MASK_ENDPOINT}${post}`);
+    out = out.replace(/(\bEndpoint\s*[:=]\s*)([^\s,;#]+)/gi, (m, pre, value) => `${pre}${maskEndpointValue(value)}`);
+    out = out.replace(/(\bendpoint\s+)([^\s,;()]+)/gi, (m, pre, token) => looksLikeEndpointToken(token) ? `${pre}${maskEndpointValue(token)}` : m);
+    out = out.replace(/(\bresolved\s+)([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?=\s*(?:->|→|:|$))/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
+    out = out.replace(/(\b(?:resolved?|host|hostname)\s*[:=]\s*)([^\s,;()]+)/gi, (m, pre, token) => looksLikeEndpointToken(token) ? `${pre}${MASK_TOKEN}` : m);
+
+    out = out.replace(/(\bDNS\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+(?:\s*,\s*[^\s,;]+)*)/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
+    out = out.replace(/(\bservers=)([^\s)]+)/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
+    out = out.replace(/(\bSSID\s*[:=]\s*)([^\r\n]+)/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
+    out = out.replace(/(\((?:Wi-Fi|wifi):\s*)([^)]+)(\))/g, (m, pre, value, post) => `${pre}${MASK_TOKEN}${post}`);
+    out = out.replace(/(\b(?:wifi|wi-fi):\s*)([^\r\n()]+)/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
+    out = out.replace(/Wi-Fi「[^」]*」/g, `Wi-Fi「${MASK_TOKEN}」`).replace(/Wi-Fi «[^»]*»/g, `Wi-Fi «${MASK_TOKEN}»`);
+
+    if (literalRe) {
+      out = out.replace(literalRe, (match, offset, whole) => {
+        const prev = offset > 0 ? whole[offset - 1] : '';
+        const next = whole[offset + match.length] || '';
+        if (/[A-Za-z0-9]/.test(match[0]) && prev && /[A-Za-z0-9]/.test(prev)) return match;
+        if (/[A-Za-z0-9]/.test(match[match.length - 1]) && next && /[A-Za-z0-9]/.test(next)) return match;
+        return MASK_TOKEN;
+      });
+      literalRe.lastIndex = 0;
+    }
+
+    out = out.replace(/(^|[^0-9A-Za-z.])((?:\d{1,3}\.){3}\d{1,3})(?![0-9A-Za-z])/g, (m, pre, ip) => isValidIpv4(ip) ? `${pre}${MASK_IP4}` : m);
+    out = out.replace(/(^|[^0-9A-Za-z:])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4})+)(?![0-9A-Za-z:])/g, (m, pre, ip) => isValidIpv6(ip) ? `${pre}${MASK_IP6}` : m);
+    out = out.replace(/(•{4,}):(\d{1,5})(?![0-9A-Za-z])/g, MASK_ENDPOINT);
+    return out;
+  }
+
+  function createTextRedactor() {
+    const literalRe = getSensitiveLiteralRe();
+    return (text) => redactWithLiteralRe(text, literalRe);
+  }
+
+  function redactText(text) {
+    return redactWithLiteralRe(text, getSensitiveLiteralRe());
+  }
+
+  function safeCommandDetail(text) {
+    const clean = String(text || '').trim();
+    return (state.redact ? redactText(clean) : clean).slice(0, 240);
+  }
+
+  function redactConfigText(text) {
+    const redactLine = createConfigLineRedactor();
+    return String(text || '').replace(/\r/g, '').split('\n').map(redactLine).join('\n');
+  }
+
+  function createConfigLineRedactor() {
+    const redact = createTextRedactor();
+    return (line) => {
+      const tr = line.trim();
+      if (!tr || tr.startsWith('#') || /^\[.+\]$/.test(tr)) return redact(line);
+      const eq = line.indexOf('=');
+      if (eq <= 0) return redact(line);
+      const k = line.slice(0, eq), rawV = line.slice(eq + 1), v = rawV.trim();
+      const key = k.trim().toLowerCase();
+      const space = rawV.startsWith(' ') || rawV.startsWith('\t') ? ' ' : '';
+      let masked;
+      if (key === 'privatekey' || key === 'presharedkey' || key === 'publickey') masked = MASK_KEY;
+      else if (key === 'endpoint') masked = maskEndpointValue(v);
+      else if (key === 'address') masked = v.split(',').map((s) => s.trim()).filter(Boolean).map(maskIpValue).join(', ');
+      else if (key === 'dns') masked = maskDnsValue(v);
+      else if (key === 'listenport') masked = MASK_PORT;
+      else if (key === 'allowedips') masked = maskAllowedIpsValue(v);
+      else return redact(line);
+      return `${k}=${space}${masked}`;
+    };
+  }
+
+  function hasMaskMarker(text) {
+    const s = String(text || '');
+    return s.includes('•') || s.includes('●') || /\[redacted\]|<redacted>/i.test(s);
+  }
+
+  function scopeForCurrentTab() {
+    if (state.tab === 'logs') return `logs:${state.logTab}`;
+    return state.tab;
+  }
+
+  function isScopeRevealed(scope) {
+    if (!state.redact) return true;
+    return Boolean(scope && state.revealScope === scope && state.revealUntil > Date.now());
+  }
+
+  function syncSecretToggleUi() {
+    const secBtn = document.getElementById('toggleSecretBtn');
+    if (!secBtn) return;
+    const tempRevealed = Boolean(state.redact && isScopeRevealed('config'));
+    const displayRevealed = isScopeRevealed('config');
+    const label = tempRevealed ? t('btnHideSecrets') : t('btnShowSecrets');
+    secBtn.disabled = !state.redact;
+    secBtn.title = state.redact ? label : t('redactTempDisabledHint');
+    secBtn.setAttribute('aria-label', secBtn.title);
+    secBtn.setAttribute('aria-pressed', String(tempRevealed));
+    const iconKey = tempRevealed ? 'revealed' : 'masked';
+    if (secBtn.dataset.revealed !== iconKey) {
+      secBtn.dataset.revealed = iconKey;
+      secBtn.innerHTML = tempRevealed
+        ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    }
+    const copyBtn = document.getElementById('copyConfigBtn');
+    if (copyBtn) {
+      const copyLabel = displayRevealed ? t('btnCopy') : t('btnCopyMasked');
+      copyBtn.title = copyLabel;
+      copyBtn.setAttribute('aria-label', copyLabel);
+    }
+  }
+
+  function syncPrivacyUi() {
+    const settingsToggle = document.getElementById('redactionToggle');
+    if (!settingsToggle) return;
+    const now = Date.now();
+    const tempActive = Boolean(state.redact && state.revealScope && state.revealUntil > now);
+    const prefDesc = state.redact ? t('redactOnDesc') : t('redactOffDesc');
+    const desc = tempActive ? t('redactTempDesc') : prefDesc;
+    settingsToggle.checked = state.redact;
+    settingsToggle.setAttribute('aria-checked', String(state.redact));
+    settingsToggle.title = prefDesc;
+    document.getElementById('redactionDescription').textContent = desc;
+    document.getElementById('redactSettingHint').textContent = prefDesc;
+    const offNotice = document.getElementById('redactOffNotice');
+    offNotice.textContent = t('redactOffWarning');
+    offNotice.style.display = state.redact ? 'none' : '';
+    document.getElementById('privacyStrip').dataset.state = tempActive ? 'temp' : (state.redact ? 'masked' : 'unmasked');
+    document.documentElement.dataset.redaction = tempActive ? 'temp' : (state.redact ? 'masked' : 'unmasked');
+
+    const badge = document.getElementById('redactionStatusText');
+    badge.className = state.redact && !tempActive ? 'tag green' : 'tag amber';
+    badge.textContent = tempActive ? t('redactBadgeTemp') : (state.redact ? t('redactBadgeOn') : t('redactBadgeOff'));
+
+    const tempBtn = document.getElementById('tempRevealBtn');
+    const scope = scopeForCurrentTab();
+    const editingHere = state.tab === 'config' && state.editing;
+    tempBtn.disabled = !state.redact || editingHere;
+    if (editingHere) {
+      tempBtn.textContent = t('btnEditing');
+      tempBtn.title = t('editorRealNote');
+    } else if (!state.redact) {
+      tempBtn.textContent = t('btnTempReveal');
+      tempBtn.title = t('redactTempDisabledHint');
+    } else if (tempActive && state.revealScope === scope) {
+      tempBtn.textContent = t('btnHideNow');
+      tempBtn.title = t('redactTempDesc');
+    } else {
+      tempBtn.textContent = t('btnTempReveal');
+      tempBtn.title = t('redactOnDesc');
+    }
+    tempBtn.setAttribute('aria-pressed', String(Boolean(state.redact && tempActive && state.revealScope === scope)));
+    syncSecretToggleUi();
+  }
+
+  function renderKeyResult() {
+    const result = document.getElementById('keyResult');
+    if (!result) return;
+    const keys = state.lastGenKeys;
+    result.style.display = keys ? '' : 'none';
+    if (!keys) return;
+    const revealed = isScopeRevealed('keys');
+    const tempRevealed = Boolean(state.redact && state.revealScope === 'keys' && revealed);
+    document.getElementById('keyPriv').textContent = revealed ? keys.priv : MASK_KEY;
+    document.getElementById('keyPub').textContent = revealed ? keys.pub : MASK_KEY;
+    const hint = !state.redact ? t('redactOffWarning') : (tempRevealed ? t('keysTempHint') : t('keysMaskedHint'));
+    document.getElementById('keyResultHint').textContent = hint;
+    const btn = document.getElementById('keyRevealBtn');
+    btn.disabled = !state.redact;
+    btn.textContent = tempRevealed ? t('btnHideNow') : t('btnTempReveal');
+    btn.setAttribute('aria-pressed', String(tempRevealed));
+    btn.title = state.redact ? hint : t('redactTempDisabledHint');
+  }
+
+  function refreshPrivacyViews() {
+    resetCache();
+    syncPrivacyUi();
+    renderActiveTab();
+    renderKeyResult();
+  }
+
+  function clearInactiveSensitiveContainers() {
+    if (state.tab !== 'overview') document.getElementById('overviewBody').innerHTML = '';
+    if (state.tab !== 'auto') document.getElementById('autoBody').innerHTML = '';
+    if (state.tab !== 'config' || state.editing) document.getElementById('configView').innerHTML = '';
+    if (state.tab !== 'logs' || state.logTab !== 'diag') document.getElementById('logPanelDiag').innerHTML = '';
+    if (state.tab !== 'logs' || state.logTab !== 'runtime') document.getElementById('runtimeLogBox').innerHTML = '';
+    if (state.tab !== 'logs' || state.logTab !== 'dns') document.getElementById('dnsLogBox').innerHTML = '';
+  }
+
+  function clearTemporaryReveal(refresh = true) {
+    clearTimeout(revealTimer);
+    revealTimer = null;
+    state.revealScope = '';
+    state.revealUntil = 0;
+    if (refresh) refreshPrivacyViews();
+    else syncPrivacyUi();
+  }
+
+  function startTemporaryReveal(scope) {
+    if (!state.redact || !scope) return;
+    clearTimeout(revealTimer);
+    state.revealScope = scope;
+    state.revealUntil = Date.now() + REVEAL_TTL_MS;
+    revealTimer = setTimeout(() => {
+      revealTimer = null;
+      state.revealScope = '';
+      state.revealUntil = 0;
+      refreshPrivacyViews();
+    }, REVEAL_TTL_MS + 25);
+    refreshPrivacyViews();
+  }
+
+  function setPersistentRedaction(enabled) {
+    const wantOn = Boolean(enabled);
+    const expected = wantOn ? '1' : '0';
+    let storageOk = false;
+    try {
+      window.localStorage.setItem(REDACT_STORAGE_KEY, expected);
+      storageOk = window.localStorage.getItem(REDACT_STORAGE_KEY) === expected;
+    } catch {
+      storageOk = false;
+    }
+    if (!wantOn && !storageOk) {
+      // Best-effort rollback if the write partially succeeded before verification failed.
+      try { window.localStorage.setItem(REDACT_STORAGE_KEY, '1'); } catch {}
+    }
+    // Fail closed: turning masking off only takes effect when localStorage can
+    // store and return the explicit off value.
+    state.redact = wantOn || !storageOk;
+    clearTimeout(revealTimer);
+    revealTimer = null;
+    state.revealScope = '';
+    state.revealUntil = 0;
+    refreshPrivacyViews();
+    if (state.redact) clearInactiveSensitiveContainers();
+    if (!storageOk) toast(t('redactPersistFailed'), true);
   }
 
   // --- Theme & Localization ---
@@ -1403,7 +2078,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   function applyTheme(theme) {
     const valid = ['auto', 'light', 'dark'].includes(theme) ? theme : 'auto';
     state.prefs.theme = valid;
-    localStorage.setItem('wgksu_theme', valid);
+    safeStorageSet('wgksu_theme', valid);
     document.documentElement.setAttribute('data-theme', valid);
     syncThemeColorMeta();
     document.querySelectorAll('#themeSeg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.themeVal === valid));
@@ -1424,7 +2099,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   async function loadLocalization(pref = state.prefs.lang) {
     const valid = ['auto', 'zh-CN', 'en', 'ru'].includes(pref) ? pref : 'auto';
     state.prefs.lang = valid;
-    localStorage.setItem('wgksu_lang', valid);
+    safeStorageSet('wgksu_lang', valid);
     for (const loc of resolveLocales(valid)) {
       try {
         const res = await fetch(`./locales/${loc}.json`, { cache: 'no-cache' });
@@ -1446,11 +2121,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     });
     const filter = document.getElementById('logFilterInput');
     if (filter) filter.placeholder = t('logFilterPlaceholder');
-    document.getElementById('refreshBtn').title = t('refresh');
-    document.getElementById('openSettingsBtn').title = t('globalSettings');
-    document.getElementById('copyConfigBtn').title = t('btnCopy');
-    document.getElementById('deleteConfigBtn').title = t('btnDelete');
-    document.getElementById('toggleSecretBtn').title = state.showSecrets ? t('btnHideSecrets') : t('btnShowSecrets');
+    const setBtnLabel = (id, label) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.title = label;
+      el.setAttribute('aria-label', label);
+    };
+    setBtnLabel('refreshBtn', t('refresh'));
+    setBtnLabel('openSettingsBtn', t('globalSettings'));
+    setBtnLabel('copyConfigBtn', t('btnCopy'));
+    setBtnLabel('deleteConfigBtn', t('btnDelete'));
+    syncPrivacyUi();
+    renderKeyResult();
     document.querySelectorAll('#langSeg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.langVal === state.prefs.lang));
     document.querySelectorAll('#refreshSeg .seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.refresh) === state.prefs.refreshMs));
     renderMountState();
@@ -1508,16 +2190,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     const lines = String(text || '').split('\n').filter(Boolean);
     const head = lines[0] ? lines[0].split('\t') : [];
     const peers = {};
+    const peerOrder = [];
     for (const line of lines.slice(1)) {
       const c = line.split('\t');
       if (c.length >= 8) {
+        peerOrder.push(c[0]);
         peers[c[0]] = {
           endpoint: c[2], allowedIps: c[3], latestHandshake: c[4],
           rx: parseInt(c[5], 10) || 0, tx: parseInt(c[6], 10) || 0, keepalive: c[7]
         };
       }
     }
-    return { publicKey: head[1] || '', listenPort: head[2] || '', peers };
+    return { publicKey: head[1] || '', listenPort: head[2] || '', peers, peerOrder };
   }
 
   function parseAddresses(text, family) {
@@ -1649,6 +2333,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       const rInfo = computeRates(cur, isUp, wgDump);
       state.runningIfaces = running;
       state.snapshot.wgDump = wgDump;
+      if (wgDump.publicKey) state.snapshot.publicKey = wgDump.publicKey;
+      state.snapshot.listenPort = wgDump.listenPort && wgDump.listenPort !== '0' ? wgDump.listenPort : '';
       if (mtuMatch) state.snapshot.mtu = mtuMatch[1];
       state.snapshot.totalRx = rInfo.totalRx;
       state.snapshot.totalTx = rInfo.totalTx;
@@ -1687,7 +2373,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       `  echo '===WGKSU_SEC:LINK==='`, `  ip link show "$CUR" 2>/dev/null`,
       `  echo '===WGKSU_SEC:ADDR4==='`, `  ip -4 addr show "$CUR" 2>/dev/null`,
       `  echo '===WGKSU_SEC:ADDR6==='`, `  ip -6 addr show "$CUR" 2>/dev/null`,
-      `  echo '===WGKSU_SEC:WGSHOW==='`, `  "$WG" show "$CUR" 2>/dev/null`,
       `  echo '===WGKSU_SEC:WGDUMP==='`, `  "$WG" show "$CUR" dump 2>/dev/null`,
       `  echo '===WGKSU_SEC:ROUTE4==='`, `  ip -4 route show table main dev "$CUR" 2>/dev/null`,
       `  echo '===WGKSU_SEC:ROUTE6==='`, `  ip -6 route show table main dev "$CUR" 2>/dev/null`,
@@ -1737,7 +2422,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       }
       if (res.errno !== 0 && !res.stdout.includes('===WGKSU_SEC:')) {
         notice.style.display = 'flex';
-        notice.textContent = t('snapshotFailed') + (res.stderr || res.errno);
+        notice.textContent = t('snapshotFailed') + safeCommandDetail(res.stderr || res.errno);
         return;
       }
       notice.style.display = 'none';
@@ -1759,8 +2444,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       const linkText = sec.LINK || '';
       const isUp = running.includes(cur);
       const mtuMatch = linkText.match(/\bmtu\s+(\d+)/);
-      const wgShow = parseWgShow(sec.WGSHOW || '');
       const wgDump = parseWgDump(sec.WGDUMP || '');
+      const wgShow = sec.WGSHOW ? parseWgShow(sec.WGSHOW) : { iface: {}, peers: wgDump.peerOrder.map((pk) => ({ publicKey: pk })) };
       const addr4 = parseAddresses(sec.ADDR4 || '', 4);
       const addr6 = parseAddresses(sec.ADDR6 || '', 6);
       const routes4 = parseRouteCidrs(sec.ROUTE4 || '');
@@ -1871,14 +2556,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   }
 
   // --- Render Helpers ---
-  function formatCurrentNetText(net) {
+  function formatCurrentNetText(net, reveal = false) {
     if (!net) return t('netNone');
     if (net.transport === 'wifi') {
-      return `${t('netWifi')} · ${net.wifiSsid || t('netUnknownSsid')}`;
+      const ssid = net.wifiSsid ? (reveal ? net.wifiSsid : MASK_TOKEN) : t('netUnknownSsid');
+      return `${t('netWifi')} · ${ssid}`;
     }
     if (net.transport === 'mobile') {
-      if (net.simSlot === 'sim1') return `${t('netMobile')} · ${net.sim1Name ? `${t('sim1Label')} (${net.sim1Name})` : t('sim1Label')}`;
-      if (net.simSlot === 'sim2') return `${t('netMobile')} · ${net.sim2Name ? `${t('sim2Label')} (${net.sim2Name})` : t('sim2Label')}`;
+      if (net.simSlot === 'sim1') return `${t('netMobile')} · ${net.sim1Name ? `${t('sim1Label')} (${reveal ? net.sim1Name : MASK_TOKEN})` : t('sim1Label')}`;
+      if (net.simSlot === 'sim2') return `${t('netMobile')} · ${net.sim2Name ? `${t('sim2Label')} (${reveal ? net.sim2Name : MASK_TOKEN})` : t('sim2Label')}`;
       return t('netMobile');
     }
     if (net.transport === 'other') return t('netOther');
@@ -1914,15 +2600,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   function renderHeader() {
     const st = document.getElementById('headerStatus');
     const n = state.runningIfaces.length;
+    let stCls, stHtml;
     if (!state.ifaces.length) {
-      st.className = 'header-status';
-      st.innerHTML = `<span class="status-dot"></span><span>${esc(t('noConfigs'))}</span>`;
+      stCls = 'header-status';
+      stHtml = `<span class="status-dot"></span><span>${esc(t('noConfigs'))}</span>`;
     } else if (n > 0) {
-      st.className = 'header-status on';
-      st.innerHTML = `<span class="status-dot on"></span><span>${esc(t('runningCount', { count: n }))}</span>`;
+      stCls = 'header-status on';
+      stHtml = `<span class="status-dot on"></span><span>${esc(t('runningCount', { count: n }))}</span>`;
     } else {
-      st.className = 'header-status';
-      st.innerHTML = `<span class="status-dot"></span><span>${esc(t('stoppedStatus'))}</span>`;
+      stCls = 'header-status';
+      stHtml = `<span class="status-dot"></span><span>${esc(t('stoppedStatus'))}</span>`;
+    }
+    const stSig = `${stCls}|${stHtml}`;
+    if (stSig !== state.cache.headerStatus) {
+      state.cache.headerStatus = stSig;
+      st.className = stCls;
+      st.innerHTML = stHtml;
     }
 
     const html = state.ifaces.map((name) => {
@@ -1969,13 +2662,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     };
   }
 
-  function renderDnsTargetsHtml(dnsInfo) {
-    if (!dnsInfo.targets.length) return `<span class="mono">${esc(dnsInfo.text)}</span>`;
-    if (dnsInfo.targets.length === 1) return `<span class="mono">${esc(dnsInfo.targets[0])}</span>`;
-    return `<span class="mono" style="display:flex;flex-direction:column;align-items:flex-end;line-height:1.35">${dnsInfo.targets.map((ip) => `<span>${esc(ip)}</span>`).join('')}</span>`;
+  function renderDnsTargetsHtml(dnsInfo, reveal = false) {
+    if (!dnsInfo.targets.length) return `<span class="mono">${esc(reveal ? dnsInfo.text : redactText(dnsInfo.text))}</span>`;
+    const wrapAttr = reveal ? '' : ' class="mono mask-nowrap"';
+    if (dnsInfo.targets.length === 1) return `<span${wrapAttr}>${esc(reveal ? dnsInfo.targets[0] : maskIpValue(dnsInfo.targets[0]))}</span>`;
+    return `<span class="mono" style="display:flex;flex-direction:column;align-items:flex-end;line-height:1.35">${dnsInfo.targets.map((ip) => `<span${wrapAttr}>${esc(reveal ? ip : maskIpValue(ip))}</span>`).join('')}</span>`;
   }
 
-  function autoBlockReason(snap) {
+  function autoBlockReason(snap, reveal = false) {
     if (!snap || !snap.autoEnabled || !snap.net) return '';
     const net = snap.net;
     if (net.transport === 'wifi') {
@@ -1986,18 +2680,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         return t('autoBlockedWifiAlwaysOn');
       }
       if (net.wifiSsid && snap.wifiMode === 'exclude' && snap.autoSsids.includes(net.wifiSsid)) {
-        return t('autoBlockedWifiExclude', { ssid: net.wifiSsid });
+        return t('autoBlockedWifiExclude', { ssid: reveal ? net.wifiSsid : MASK_TOKEN });
       }
       if (net.wifiSsid && snap.wifiMode === 'include' && !snap.autoSsids.includes(net.wifiSsid)) {
-        return t('autoBlockedWifiInclude', { ssid: net.wifiSsid });
+        return t('autoBlockedWifiInclude', { ssid: reveal ? net.wifiSsid : MASK_TOKEN });
       }
     } else if (net.transport === 'mobile') {
       if (net.simSlot === 'sim1' && snap.mobileSim1 === 'off') {
-        const simLabel = net.sim1Name ? `${t('sim1Label')} (${net.sim1Name})` : t('sim1Label');
+        const simLabel = net.sim1Name ? `${t('sim1Label')} (${reveal ? net.sim1Name : MASK_TOKEN})` : t('sim1Label');
         return t('autoBlockedSim', { sim: simLabel });
       }
       if (net.simSlot === 'sim2' && snap.mobileSim2 === 'off') {
-        const simLabel = net.sim2Name ? `${t('sim2Label')} (${net.sim2Name})` : t('sim2Label');
+        const simLabel = net.sim2Name ? `${t('sim2Label')} (${reveal ? net.sim2Name : MASK_TOKEN})` : t('sim2Label');
         return t('autoBlockedSim', { sim: simLabel });
       }
     }
@@ -2056,15 +2750,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     }
 
     const busy = state.busyAction;
+    const overviewRevealed = isScopeRevealed('overview');
     const metaParts = [];
-    if (snap.isUp && snap.listenPort) metaParts.push(`${t('listenPortLabel')} :${snap.listenPort}`);
+    if (snap.isUp && snap.listenPort) metaParts.push(`${t('listenPortLabel')} :${overviewRevealed ? snap.listenPort : MASK_PORT}`);
     if (snap.isUp && snap.mtu) metaParts.push(`${t('mtuLabel')} ${snap.mtu}`);
-    if (!metaParts.length) metaParts.push(formatCurrentNetText(snap.net));
+    if (!metaParts.length) metaParts.push(formatCurrentNetText(snap.net, overviewRevealed));
 
-    const blockReason = !snap.isUp ? autoBlockReason(snap) : '';
+    const blockReason = !snap.isUp ? autoBlockReason(snap, overviewRevealed) : '';
     const manualPaused = !snap.isUp && snap.autoEnabled && snap.manualPaused;
     const peers = snap.isUp
-      ? (snap.wgShow.peers.length ? snap.wgShow.peers : Object.keys(snap.wgDump.peers).map((pk) => ({ publicKey: pk })))
+      ? ((snap.wgDump.peerOrder && snap.wgDump.peerOrder.length)
+          ? snap.wgDump.peerOrder.map((publicKey) => ({ publicKey }))
+          : (snap.wgShow.peers.length ? snap.wgShow.peers : Object.keys(snap.wgDump.peers).map((publicKey) => ({ publicKey }))))
       : [];
 
     // Fast path: if only live counters (bytes/rates/handshake) changed, patch text in place with zero innerHTML teardown
@@ -2084,6 +2781,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       dns: snap.dnsStatus,
       pk: snap.publicKey,
       lang: state.prefs.lang,
+      reveal: overviewRevealed,
       peers: peers.map((p) => {
         const d = snap.wgDump.peers[p.publicKey] || {};
         return [p.publicKey, d.endpoint || p.endpoint || '', d.allowedIps || p.allowedips || '', d.keepalive || ''];
@@ -2163,36 +2861,36 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       const v4 = proxyTag(4, snap);
       const v6 = proxyTag(6, snap);
       const dnsInfo = dnsSummary(snap);
-      const v4Text = snap.addr4.length ? snap.addr4.join(', ') : t('notConfigured');
-      const v6Text = snap.addr6.length ? snap.addr6.join(', ') : t('notConfigured');
+      const v4Text = snap.addr4.length ? (overviewRevealed ? snap.addr4.join(', ') : maskIpList(snap.addr4)) : t('notConfigured');
+      const v6Text = snap.addr6.length ? (overviewRevealed ? snap.addr6.join(', ') : maskIpList(snap.addr6)) : t('notConfigured');
       body += `
         <div class="sec-head"><span class="sec-title">${esc(t('networkSection'))}</span></div>
         <div class="sheet">
-          <div class="cell ${snap.addr4.length ? 'clickable' : ''}" ${snap.addr4.length ? `data-copy="${esc(snap.addr4[0])}"` : ''}>
+          <div class="cell ${snap.addr4.length ? 'clickable' : ''}" ${snap.addr4.length ? 'data-copy-kind="addr4" data-index="0" role="button" tabindex="0"' : ''}>
             <span class="cell-label muted">${esc(t('ipv4Label'))}</span>
             <span class="cell-val">
               <span class="mono">${esc(v4Text)}</span>
               <span class="tag ${v4.cls}">${esc(v4.text)}</span>
             </span>
           </div>
-          <div class="cell ${snap.addr6.length ? 'clickable' : ''}" ${snap.addr6.length ? `data-copy="${esc(snap.addr6[0])}"` : ''}>
+          <div class="cell ${snap.addr6.length ? 'clickable' : ''}" ${snap.addr6.length ? 'data-copy-kind="addr6" data-index="0" role="button" tabindex="0"' : ''}>
             <span class="cell-label muted">${esc(t('ipv6Label'))}</span>
             <span class="cell-val">
               <span class="mono">${esc(v6Text)}</span>
               <span class="tag ${v6.cls}">${esc(v6.text)}</span>
             </span>
           </div>
-          <div class="cell ${dnsInfo.copy ? 'clickable' : ''}" ${dnsInfo.copy ? `data-copy="${esc(dnsInfo.copy)}"` : ''}>
+          <div class="cell ${dnsInfo.copy ? 'clickable' : ''}" ${dnsInfo.copy ? 'data-copy-kind="dns" data-index="0" role="button" tabindex="0"' : ''}>
             <span class="cell-label muted">${esc(t('tunnelDnsLabel'))}</span>
             <span class="cell-val">
-              ${renderDnsTargetsHtml(dnsInfo)}
+              ${renderDnsTargetsHtml(dnsInfo, overviewRevealed)}
               <span class="tag ${dnsInfo.cls}">${esc(dnsInfo.tag)}</span>
             </span>
           </div>
           ${snap.publicKey ? `
-            <div class="cell clickable" data-copy="${esc(snap.publicKey)}">
+            <div class="cell clickable" data-copy-kind="publicKey" role="button" tabindex="0">
               <span class="cell-label muted">${esc(t('publicKey'))}</span>
-              <span class="cell-val mono">${esc(shortKey(snap.publicKey))}</span>
+              <span class="cell-val mono">${esc(overviewRevealed ? snap.publicKey : MASK_KEY)}</span>
             </div>` : ''}
         </div>`;
 
@@ -2208,16 +2906,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         const hsCls = hs.state === 'active' ? 'green' : (hs.state === 'idle' ? 'amber' : 'neutral');
 
         return `<div class="sheet">
-          <div class="cell clickable" data-copy="${esc(p.publicKey)}">
-            <span class="cell-label mono" style="display:inline-flex;align-items:center;gap:7px">
+          <div class="cell clickable" data-copy-kind="peerKey" data-index="${idx}" role="button" tabindex="0">
+            <span class="cell-label mono" style="display:inline-flex;align-items:center;gap:7px;min-width:0">
               <span id="peerDot_${idx}" class="status-dot ${hs.state === 'active' ? 'on' : (hs.state === 'idle' ? 'amber' : '')}"></span>
-              ${esc(shortKey(p.publicKey))}
+              <span class="peer-key-text">${esc(overviewRevealed ? p.publicKey : MASK_KEY)}</span>
             </span>
             <span id="peerHs_${idx}" class="tag ${hsCls}">${esc(hs.label)}</span>
           </div>
-          ${ep ? `<div class="cell clickable" data-copy="${esc(ep)}">
+          ${ep ? `<div class="cell clickable" data-copy-kind="peerEndpoint" data-index="${idx}" role="button" tabindex="0">
             <span class="cell-label muted">${esc(t('endpointLabel'))}</span>
-            <span class="cell-val mono">${esc(ep)}</span>
+            <span class="cell-val mono">${esc(overviewRevealed ? ep : maskEndpointValue(ep))}</span>
           </div>` : ''}
           <div class="cell">
             <span class="cell-label muted">${esc(t('transferLabel'))}</span>
@@ -2229,7 +2927,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
           </div>` : ''}
           ${cidrs.length ? `<div class="cell">
             <span class="cell-label muted">${esc(t('allowedIpsLabel'))}</span>
-            <div class="cidr-row">${cidrs.map((c) => `<span class="cidr-pill ${c.includes(':') ? 'v6' : ''}">${esc(c)}</span>`).join('')}</div>
+            <div class="cidr-row">${cidrs.map((c) => `<span class="cidr-pill ${c.includes(':') ? 'v6' : ''}">${esc(overviewRevealed ? c : maskAllowedIpsValue(c))}</span>`).join('')}</div>
           </div>` : ''}
         </div>`;
       }).join('');
@@ -2263,21 +2961,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
     const d = state.autoDraft;
     const net = snap.net;
+    const autoRevealed = isScopeRevealed('auto');
     const wifiHintKey = ({
       exclude: 'wifiHintExclude', include: 'wifiHintInclude',
       always_on: 'wifiHintAlwaysOn', always_off: 'wifiHintAlwaysOff'
     })[d.wifiMode] || 'wifiHintIgnore';
     const curSsid = net.transport === 'wifi' ? net.wifiSsid : '';
     const canQuickAddCur = Boolean(curSsid) && !d.ssids.includes(curSsid);
-    const sim1Title = net.sim1Name ? `${t('sim1Label')} · ${net.sim1Name}` : t('sim1Label');
-    const sim2Title = net.sim2Name ? `${t('sim2Label')} · ${net.sim2Name}` : t('sim2Label');
+    const sim1Title = net.sim1Name ? `${t('sim1Label')} · ${autoRevealed ? net.sim1Name : MASK_TOKEN}` : t('sim1Label');
+    const sim2Title = net.sim2Name ? `${t('sim2Label')} · ${autoRevealed ? net.sim2Name : MASK_TOKEN}` : t('sim2Label');
 
     const sig = JSON.stringify({
       cur: snap.cur, net, d,
       as: snap.autoStart, sa: snap.stayAwake,
       rr: snap.reresolveEnabled, rri: snap.reresolveInterval,
       sw: state.savedWifi, swl: state.savedWifiLoading,
-      lang: state.prefs.lang
+      lang: state.prefs.lang, reveal: autoRevealed
     });
     if (sig === state.cache.auto) return;
     state.cache.auto = sig;
@@ -2286,9 +2985,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     if (d.wifiMode === 'exclude' || d.wifiMode === 'include') {
       const savedPicks = Array.isArray(state.savedWifi)
         ? (state.savedWifi.length
-            ? `<div class="chip-list" style="margin-top:8px">${state.savedWifi.slice(0, 20).map((s) => {
+            ? `<div class="chip-list" style="margin-top:8px">${state.savedWifi.slice(0, 20).map((s, idx) => {
                 const added = d.ssids.includes(s);
-                return `<button class="pick-chip ${added ? 'added' : ''}" type="button" data-pick-ssid="${esc(s)}" ${added ? 'disabled' : ''}>${added ? '✓' : '+'} ${esc(s)}</button>`;
+                return `<button class="pick-chip ${added ? 'added' : ''}" type="button" data-pick-ssid="${idx}" ${added ? 'disabled' : ''}>${added ? '✓' : '+'} ${esc(autoRevealed ? s : MASK_TOKEN)}</button>`;
               }).join('')}</div>`
             : `<div class="cell-sub" style="margin-top:6px">${esc(t('wifiNoSaved'))}</div>`)
         : '';
@@ -2296,14 +2995,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       savedBlock = `
         <div class="cell stack">
           ${d.ssids.length
-            ? `<div class="chip-list">${d.ssids.map((s) => `<span class="ssid-chip"><span>${esc(s)}</span><button type="button" data-del-ssid="${esc(s)}" aria-label="Remove">×</button></span>`).join('')}</div>`
+            ? `<div class="chip-list">${d.ssids.map((s, idx) => `<span class="ssid-chip"><span>#${idx + 1} ${esc(autoRevealed ? s : MASK_TOKEN)}</span><button type="button" data-del-ssid="${idx}" aria-label="${esc(t('btnDelete'))} #${idx + 1}">×</button></span>`).join('')}</div>`
             : `<div class="cell-sub">${esc(t('wifiEmptyList'))}</div>`}
           <div class="input-row">
-            <input id="ssidInput" class="input" type="text" placeholder="${esc(t('wifiSsidPlaceholder'))}" autocomplete="off" spellcheck="false">
-            <button id="addSsidBtn" class="btn btn-secondary btn-sm" type="button" style="height:40px;padding:0 16px">${esc(t('btnAdd'))}</button>
+            <input id="ssidInput" class="input" type="text" placeholder="${esc(t('wifiSsidPlaceholder'))}" aria-label="${esc(t('wifiSsidPlaceholder'))}" autocomplete="off" spellcheck="false">
+            <button id="addSsidBtn" class="btn btn-secondary btn-sm" type="button">${esc(t('btnAdd'))}</button>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            ${canQuickAddCur ? `<button class="pick-chip" type="button" data-pick-ssid="${esc(curSsid)}">${esc(t('wifiAddCurrent', { ssid: curSsid }))}</button>` : ''}
+            ${canQuickAddCur ? `<button class="pick-chip" type="button" data-pick-current="1">${esc(t('wifiAddCurrent', { ssid: autoRevealed ? curSsid : MASK_TOKEN }))}</button>` : ''}
             <button id="loadSavedWifiBtn" class="pick-chip" type="button" ${state.savedWifiLoading ? 'disabled' : ''}>${esc(state.savedWifiLoading ? t('loading') : t('wifiLoadSaved'))}</button>
           </div>
           ${savedPicks}
@@ -2318,7 +3017,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       <div class="sheet">
         <div class="cell">
           <span class="cell-label muted">${esc(t('currentNetLabel'))}</span>
-          <span class="cell-val">${esc(formatCurrentNetText(net))}</span>
+          <span class="cell-val">${esc(formatCurrentNetText(net, autoRevealed))}</span>
         </div>
         <div class="cell">
           <div class="cell-left">
@@ -2326,18 +3025,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
             <div class="cell-sub">${esc(t('autoEnableDesc'))}</div>
           </div>
           <label class="switch">
-            <input type="checkbox" id="autoEnableToggle" ${d.enabled ? 'checked' : ''}>
+            <input type="checkbox" id="autoEnableToggle" aria-label="${esc(t('autoEnableTitle'))}" ${d.enabled ? 'checked' : ''}>
             <span class="switch-track"></span>
             <span class="switch-thumb"></span>
           </label>
         </div>
       </div>
 
-      <div style="${d.enabled ? '' : 'opacity:0.5;pointer-events:none'}">
+      <div class="auto-rules-wrap${d.enabled ? '' : ' is-disabled'}"${d.enabled ? '' : ' aria-disabled="true"'}>
         <div class="sec-head"><span class="sec-title">${esc(t('wifiRuleSection'))}</span></div>
         <div class="sheet">
           <div class="cell stack">
-            <div class="seg cols-3">
+            <div class="seg seg-wifi">
               <button class="seg-btn ${d.wifiMode === 'ignore' ? 'active' : ''}" type="button" data-wifi-mode="ignore">${esc(t('wifiModeIgnore'))}</button>
               <button class="seg-btn ${d.wifiMode === 'always_on' ? 'active' : ''}" type="button" data-wifi-mode="always_on">${esc(t('wifiModeAlwaysOn'))}</button>
               <button class="seg-btn ${d.wifiMode === 'always_off' ? 'active' : ''}" type="button" data-wifi-mode="always_off">${esc(t('wifiModeAlwaysOff'))}</button>
@@ -2391,7 +3090,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
             <div class="cell-sub">${esc(t('bootAutoStartHint'))}</div>
           </div>
           <label class="switch">
-            <input type="checkbox" id="autoStartToggle" ${snap.autoStart ? 'checked' : ''}>
+            <input type="checkbox" id="autoStartToggle" aria-label="${esc(t('bootAutoStart'))}" ${snap.autoStart ? 'checked' : ''}>
             <span class="switch-track"></span>
             <span class="switch-thumb"></span>
           </label>
@@ -2402,7 +3101,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
             <div class="cell-sub">${esc(t('stayAwakeHint'))}</div>
           </div>
           <label class="switch">
-            <input type="checkbox" id="stayAwakeToggle" ${snap.stayAwake ? 'checked' : ''}>
+            <input type="checkbox" id="stayAwakeToggle" aria-label="${esc(t('stayAwake'))}" ${snap.stayAwake ? 'checked' : ''}>
             <span class="switch-track"></span>
             <span class="switch-thumb"></span>
           </label>
@@ -2414,7 +3113,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
               <div class="cell-sub">${esc(t('autoReresolveHint'))}</div>
             </div>
             <label class="switch">
-              <input type="checkbox" id="reresolveToggle" ${snap.reresolveEnabled ? 'checked' : ''}>
+              <input type="checkbox" id="reresolveToggle" aria-label="${esc(t('autoReresolve'))}" ${snap.reresolveEnabled ? 'checked' : ''}>
               <span class="switch-track"></span>
               <span class="switch-thumb"></span>
             </label>
@@ -2430,9 +3129,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     `;
   }
 
-  function highlightConfig(text) {
+  function highlightConfig(text, reveal = false) {
     if (!text) return `<span style="color:var(--ink-3)">${esc(t('configNotFound'))}</span>`;
-    return text.replace(/\r/g, '').split('\n').map((line) => {
+    const display = reveal ? String(text).replace(/\r/g, '') : redactConfigText(text);
+    return display.split('\n').map((line) => {
       const tr = line.trim();
       if (!tr) return '<span class="cfg-line"> </span>';
       if (tr.startsWith('#')) return `<span class="cfg-line cfg-comment">${esc(line)}</span>`;
@@ -2440,10 +3140,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       const eq = line.indexOf('=');
       if (eq > 0) {
         const k = line.slice(0, eq), v = line.slice(eq + 1);
-        if (/^\s*(PrivateKey|PresharedKey)\s*$/i.test(k) && !state.showSecrets) {
-          return `<span class="cfg-line"><span class="cfg-key">${esc(k)}</span>=<span class="cfg-secret"> ••••••••••••••</span></span>`;
-        }
-        return `<span class="cfg-line"><span class="cfg-key">${esc(k)}</span>=${esc(v)}</span>`;
+        const secretAttr = !reveal && v.includes('•') ? ' class="cfg-secret"' : '';
+        return `<span class="cfg-line"><span class="cfg-key">${esc(k)}</span>=<span${secretAttr}>${esc(v)}</span></span>`;
       }
       return `<span class="cfg-line">${esc(line)}</span>`;
     }).join('');
@@ -2457,6 +3155,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     document.getElementById('copyConfigBtn').disabled = !has;
     document.getElementById('deleteConfigBtn').disabled = !has;
     document.getElementById('toggleSecretBtn').style.display = has && !state.editing ? '' : 'none';
+    document.getElementById('editorModeBanner').textContent = t('editorRealNote');
+    const configRevealed = isScopeRevealed('config');
+    const previewBanner = document.getElementById('configPreviewBanner');
+    if (configRevealed) {
+      const temp = Boolean(state.redact && state.revealScope === 'config' && state.revealUntil > Date.now());
+      previewBanner.className = 'notice warn privacy-note';
+      previewBanner.textContent = temp ? t('previewTempNote') : t('previewUnmaskedNote');
+    } else {
+      previewBanner.className = 'notice ok privacy-note';
+      previewBanner.textContent = t('previewMaskedNote');
+    }
     const insertBtn = document.getElementById('insertPrivKeyBtn');
     const showInsert = Boolean(state.editing && state.lastGenKeys);
     insertBtn.style.display = showInsert ? '' : 'none';
@@ -2473,19 +3182,23 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     }
 
     if (!state.editing) {
-      const sig = `${snap ? snap.cur : ''}|${state.showSecrets}|${snap ? snap.conf : ''}`;
+      const sig = `${snap ? snap.cur : ''}|${configRevealed}|${snap ? snap.conf : ''}|${state.prefs.lang}`;
       if (sig !== state.cache.config) {
         state.cache.config = sig;
         document.getElementById('configView').innerHTML = has
-          ? highlightConfig(snap.conf)
+          ? highlightConfig(snap.conf, configRevealed)
           : `<span style="color:var(--ink-3)">${esc(t('noConfigsFound'))}</span>`;
       }
     }
+    syncPrivacyUi();
+    renderKeyResult();
   }
 
-  function formatLogs(text, filter) {
-    const lines = String(text || '').split('\n').filter((l) => l.trim());
-    if (!lines.length) return `<div style="color:var(--ink-3);padding:8px 0">${esc(t('noLogEntries'))}</div>`;
+  function formatLogs(text, filter, reveal = false) {
+    const rawLines = String(text || '').split('\n').filter((l) => l.trim());
+    if (!rawLines.length) return `<div style="color:var(--ink-3);padding:8px 0">${esc(t('noLogEntries'))}</div>`;
+    const redact = reveal ? null : createTextRedactor();
+    const lines = redact ? rawLines.map((l) => redact(l)) : rawLines;
     const q = (filter || '').trim().toLowerCase();
     const list = q ? lines.filter((l) => l.toLowerCase().includes(q)) : lines;
     if (!list.length) return `<div style="color:var(--ink-3);padding:8px 0">${esc(t('noMatchingLogs'))}</div>`;
@@ -2501,20 +3214,33 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     }).join('');
   }
 
+  function redactedLogCopy(text) {
+    const redact = createTextRedactor();
+    return String(text || '').split('\n').filter((l) => l.trim()).map((l) => redact(l)).join('\n');
+  }
+
   function renderLogs() {
     const snap = state.snapshot;
     if (!snap) return;
 
-    const diagSig = `${snap.cur}|${snap.rule4Ok}|${snap.rule6Ok}|${snap.rawRoute4}|${snap.rawRoute6}|${snap.epRoutes}|${snap.rawRule4}|${snap.rawRule6}|${JSON.stringify(snap.net)}|${JSON.stringify(snap.dnsStatus)}|${state.prefs.lang}`;
-    if (diagSig !== state.cache.diag) {
-      state.cache.diag = diagSig;
-      const dnsInfo = dnsSummary(snap);
-      document.getElementById('logPanelDiag').innerHTML = `
+    if (state.logTab === 'diag') {
+      const diagRevealed = isScopeRevealed('logs:diag');
+      const diagSig = `${diagRevealed}|${snap.cur}|${snap.rule4Ok}|${snap.rule6Ok}|${snap.rawRoute4}|${snap.rawRoute6}|${snap.epRoutes}|${snap.rawRule4}|${snap.rawRule6}|${JSON.stringify(snap.net)}|${JSON.stringify(snap.dnsStatus)}|${state.prefs.lang}`;
+      if (diagSig !== state.cache.diag) {
+        state.cache.diag = diagSig;
+        const dnsInfo = dnsSummary(snap);
+        const redact = diagRevealed ? null : createTextRedactor();
+        const route4 = snap.rawRoute4 ? (redact ? redact(snap.rawRoute4) : snap.rawRoute4) : t('diagNone');
+        const route6 = snap.rawRoute6 ? (redact ? redact(snap.rawRoute6) : snap.rawRoute6) : t('diagNone');
+        const epRoutes = snap.epRoutes ? (redact ? redact(snap.epRoutes) : snap.epRoutes) : t('diagNone');
+        const rule4 = snap.rawRule4 || '-';
+        const rule6 = snap.rawRule6 || '-';
+        document.getElementById('logPanelDiag').innerHTML = `
         <div class="sec-head" style="margin-top:0"><span class="sec-title">${esc(t('diagPolicySection'))}</span></div>
         <div class="sheet">
           <div class="cell">
             <span class="cell-label muted">${esc(t('currentNetLabel'))}</span>
-            <span class="cell-val">${esc(formatCurrentNetText(snap.net))}</span>
+            <span class="cell-val">${esc(formatCurrentNetText(snap.net, diagRevealed))}</span>
           </div>
           <div class="cell">
             <span class="cell-label muted">${esc(t('diagV4Rule'))}</span>
@@ -2527,7 +3253,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
           <div class="cell">
             <span class="cell-label muted">${esc(t('diagDnsRedirect'))}</span>
             <span class="cell-val">
-              ${renderDnsTargetsHtml(dnsInfo)}
+              ${renderDnsTargetsHtml(dnsInfo, diagRevealed)}
               <span class="tag ${dnsInfo.cls}">${esc(dnsInfo.tag)}</span>
             </span>
           </div>
@@ -2539,29 +3265,33 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
           </div>
         </div>
         <div class="sec-head"><span class="sec-title">${esc(t('diagRoutesV4'))}</span></div>
-        <div class="sheet"><div class="code-block">${esc(snap.rawRoute4 || t('diagNone'))}</div></div>
+        <div class="sheet"><div class="code-block">${esc(route4)}</div></div>
         <div class="sec-head"><span class="sec-title">${esc(t('diagRoutesV6'))}</span></div>
-        <div class="sheet"><div class="code-block">${esc(snap.rawRoute6 || t('diagNone'))}</div></div>
+        <div class="sheet"><div class="code-block">${esc(route6)}</div></div>
         <div class="sec-head"><span class="sec-title">${esc(t('diagEndpointRoutes'))}</span></div>
-        <div class="sheet"><div class="code-block">${esc(snap.epRoutes || t('diagNone'))}</div></div>
+        <div class="sheet"><div class="code-block">${esc(epRoutes)}</div></div>
         <div class="sec-head"><span class="sec-title">${esc(t('diagRawRules'))}</span></div>
-        <div class="sheet"><div class="code-block">${esc(`# ip -4 rule\n${snap.rawRule4 || '-'}\n\n# ip -6 rule\n${snap.rawRule6 || '-'}`)}</div></div>
+        <div class="sheet"><div class="code-block">${esc(`# ip -4 rule\n${redact ? redact(rule4) : rule4}\n\n# ip -6 rule\n${redact ? redact(rule6) : rule6}`)}</div></div>
       `;
-    }
-
-    const q = document.getElementById('logFilterInput').value || '';
-    const rtSig = `${q}|${snap.runtimeLog}`;
-    if (rtSig !== state.cache.runtimeLog) {
-      state.cache.runtimeLog = rtSig;
-      const box = document.getElementById('runtimeLogBox');
-      const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-      box.innerHTML = formatLogs(snap.runtimeLog, q);
-      if (bottom) box.scrollTop = box.scrollHeight;
-    }
-
-    if (snap.dnsLog !== state.cache.dnsLog) {
-      state.cache.dnsLog = snap.dnsLog;
-      document.getElementById('dnsLogBox').innerHTML = formatLogs(snap.dnsLog, '');
+      }
+    } else if (state.logTab === 'runtime') {
+      const q = document.getElementById('logFilterInput').value || '';
+      const rtRevealed = isScopeRevealed('logs:runtime');
+      const rtSig = `${rtRevealed}|${q}|${snap.runtimeLog}`;
+      if (rtSig !== state.cache.runtimeLog) {
+        state.cache.runtimeLog = rtSig;
+        const box = document.getElementById('runtimeLogBox');
+        const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+        box.innerHTML = formatLogs(snap.runtimeLog, q, rtRevealed);
+        if (bottom) box.scrollTop = box.scrollHeight;
+      }
+    } else if (state.logTab === 'dns') {
+      const dnsRevealed = isScopeRevealed('logs:dns');
+      const dnsSig = `${dnsRevealed}|${snap.dnsLog}`;
+      if (dnsSig !== state.cache.dnsLog) {
+        state.cache.dnsLog = dnsSig;
+        document.getElementById('dnsLogBox').innerHTML = formatLogs(snap.dnsLog, '', dnsRevealed);
+      }
     }
   }
 
@@ -2596,7 +3326,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
   // --- Actions ---
   function switchTab(name) {
-    if (state.tab === name) return;
+    if (!['overview', 'auto', 'config', 'logs'].includes(name) || state.tab === name) return;
+    if (state.revealScope) clearTemporaryReveal(true);
     state.tab = name;
     document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${name}`));
     document.querySelectorAll('[data-tab]').forEach((b) => {
@@ -2605,17 +3336,26 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       b.setAttribute('aria-selected', String(act));
     });
     if (state.snapshot) renderActiveTab();
+    renderKeyResult();
     if ((name === 'auto' || name === 'logs') && Date.now() - lastFullSyncAt > 12000 && !inFlight && !state.busyAction) {
       refreshSnapshot(false);
     }
   }
 
   function switchLogTab(sub) {
+    if (!['diag', 'runtime', 'dns'].includes(sub)) return;
+    if (state.logTab !== sub && state.revealScope) clearTemporaryReveal(true);
     state.logTab = sub;
-    document.querySelectorAll('#logSubTabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.logtab === sub));
+    document.querySelectorAll('#logSubTabs .seg-btn').forEach((b) => {
+      const act = b.dataset.logtab === sub;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', String(act));
+    });
     document.getElementById('logPanelDiag').style.display = sub === 'diag' ? '' : 'none';
     document.getElementById('logPanelRuntime').style.display = sub === 'runtime' ? '' : 'none';
     document.getElementById('logPanelDns').style.display = sub === 'dns' ? '' : 'none';
+    if (state.snapshot) renderLogs();
+    renderKeyResult();
   }
 
   async function writeFileSafe(path, content) {
@@ -2648,7 +3388,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
   async function controlInterface(action, clickedBtn) {
     const iface = safeIface(state.currentIface);
-    if (!iface || state.busyAction) return;
+    if (!iface || state.busyAction || !['start', 'stop', 'restart'].includes(action)) return;
     state.busyAction = action;
     const busyText = action === 'start' ? t('btnStarting') : (action === 'stop' ? t('btnStopping') : t('btnRestarting'));
 
@@ -2670,9 +3410,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     try {
       const r = await run(`'${WGKSU_CMD}' ${action} '${iface}'`, 20000);
       const errDetail = (r.stderr || r.stdout || String(r.errno)).trim();
+      const safeDetail = safeCommandDetail(errDetail);
       if (r.stderr === 'TIMEOUT') toast(t('commandTimedOut'), true);
-      else if (r.errno === 2 && errDetail) toast(errDetail, true);
-      else if (r.errno !== 0) toast(t('actionFailed') + errDetail, true);
+      else if (r.errno === 2 && safeDetail) toast(safeDetail, true);
+      else if (r.errno !== 0) toast(t('actionFailed') + safeDetail, true);
       else toast(t(action === 'start' ? 'startedToast' : (action === 'stop' ? 'stoppedToast' : 'restartedToast'), { name: iface }));
     } finally {
       state.busyAction = '';
@@ -2693,11 +3434,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         `MOBILE_SIM1=${d.sim1}`,
         `MOBILE_SIM2=${d.sim2}`
       ].join('\n');
-
-      const r1 = await writeFileSafe(`${WG_DATA}/autotunnel.${iface}`, cfg);
-      const r2 = await writeFileSafe(`${WG_DATA}/autotunnel.${iface}.ssids`, d.ssids.join('\n'));
-      if (r1.errno !== 0 || r2.errno !== 0) {
-        toast(t('saveFailed') + (r1.stderr || r2.stderr), true);
+      const ssidsBody = d.ssids.join('\n');
+      const eof1 = makeSentinel(cfg);
+      const eof2 = makeSentinel(ssidsBody);
+      const cfgOut = cfg.length && !cfg.endsWith('\n') ? cfg + '\n' : cfg;
+      const ssidsOut = ssidsBody.length && !ssidsBody.endsWith('\n') ? ssidsBody + '\n' : ssidsBody;
+      const rw = await run(
+        `umask 077 && cat > '${WG_DATA}/autotunnel.${iface}' <<'${eof1}'\n${cfgOut}${eof1}\ncat > '${WG_DATA}/autotunnel.${iface}.ssids' <<'${eof2}'\n${ssidsOut}${eof2}`
+      );
+      if (rw.errno !== 0) {
+        toast(t('saveFailed') + safeCommandDetail(rw.stderr || rw.errno), true);
         return;
       }
 
@@ -2720,6 +3466,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   }
 
   function validateConfig(content) {
+    if (hasMaskMarker(content)) return t('maskInEditorError');
     if (!/^[ \t]*\[Interface\][ \t]*$/im.test(content)) return t('missingInterface');
     if (!/^[ \t]*PrivateKey[ \t]*=/im.test(content)) return t('missingPrivateKey');
     if (!/^[ \t]*\[Peer\][ \t]*$/im.test(content)) return t('missingPeer');
@@ -2728,6 +3475,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   }
 
   function updateValidation() {
+    if (!state.editing) return;
     const wrap = document.getElementById('editorValidationWrap');
     const el = document.getElementById('editorValidation');
     const err = validateConfig(document.getElementById('configEditor').value);
@@ -2738,26 +3486,41 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
   function startEdit() {
     if (!state.snapshot || !state.snapshot.cur) return;
+    clearTimeout(editorDebounce);
+    editorDebounce = null;
+    if (state.revealScope) clearTemporaryReveal(true);
+    if (state.editing) {
+      renderConfig();
+      try { document.getElementById('configEditor').focus({ preventScroll: true }); } catch { document.getElementById('configEditor').focus(); }
+      return;
+    }
     state.editing = true;
     const ed = document.getElementById('configEditor');
-    ed.value = (state.snapshot.conf || '').replace(/\r\n/g, '\n');
+    // Always populate from the raw model, never from the preview DOM.
+    ed.value = String(state.snapshot.conf || '').replace(/\r\n?/g, '\n');
     document.getElementById('configViewWrap').style.display = 'none';
     document.getElementById('configEditWrap').style.display = '';
     updateValidation();
-    ed.focus();
+    try { ed.focus({ preventScroll: true }); } catch { ed.focus(); }
+    if (typeof ed.setSelectionRange === 'function') ed.setSelectionRange(0, 0);
+    ed.scrollTop = 0;
   }
 
   function cancelEdit() {
+    clearTimeout(editorDebounce);
+    editorDebounce = null;
     state.editing = false;
     document.getElementById('configViewWrap').style.display = '';
     document.getElementById('configEditWrap').style.display = 'none';
+    document.getElementById('configEditor').value = '';
+    clearTemporaryReveal(false);
     state.cache.config = '';
     renderConfig();
   }
 
   async function saveConfig(andRestart) {
     const iface = safeIface(state.currentIface);
-    if (!iface) return;
+    if (!iface || !state.editing || !state.snapshot || state.snapshot.cur !== iface) return;
     const content = document.getElementById('configEditor').value;
     const err = validateConfig(content);
     if (err) { toast(err, true); updateValidation(); return; }
@@ -2769,12 +3532,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     try {
       await withButtonBusy(activeBtn, andRestart ? t('btnRestarting') : t('savingStatus'), async () => {
         const r = await writeFileSafe(`${WG_DATA}/${iface}.conf`, content);
-        if (r.errno !== 0) { toast(t('saveFailed') + (r.stderr || r.errno), true); return; }
+        if (r.errno !== 0) { toast(t('saveFailed') + safeCommandDetail(r.stderr || r.errno), true); return; }
+        let normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        if (normalized.length && !normalized.endsWith('\n')) normalized += '\n';
+        state.snapshot.conf = normalized;
 
         if (andRestart) {
           const rr = await run(`'${WGKSU_CMD}' restart '${iface}'`, 20000);
           cancelEdit();
-          const rrDetail = (rr.stderr || rr.stdout || String(rr.errno)).trim();
+          const rrDetail = safeCommandDetail(rr.stderr || rr.stdout || String(rr.errno));
           if (rr.errno === 2 && rrDetail) toast(rrDetail, true);
           else if (rr.errno !== 0) toast(t('actionFailed') + rrDetail, true);
           else toast(t('configSavedRestarted', { name: iface }));
@@ -2796,9 +3562,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       const lines = r.stdout.trim().split('\n').filter(Boolean);
       if (r.errno === 0 && lines.length === 2) {
         state.lastGenKeys = { priv: lines[0], pub: lines[1] };
-        document.getElementById('keyPriv').textContent = lines[0];
-        document.getElementById('keyPub').textContent = lines[1];
-        document.getElementById('keyResult').style.display = '';
+        if (state.revealScope === 'keys') clearTemporaryReveal(false);
         renderConfig();
         toast(t('keypairGenerated'));
       } else {
@@ -2817,8 +3581,28 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     toast(t('keypairInserted'));
   }
 
-  function openModal(id) { document.getElementById(id).classList.add('open'); }
-  function closeModals() { document.querySelectorAll('.backdrop.open').forEach((m) => m.classList.remove('open')); }
+  function openModal(id) {
+    const modalEl = document.getElementById(id);
+    if (!modalEl) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (state.revealScope) clearTemporaryReveal(true);
+    lastModalTrigger = trigger && trigger.isConnected ? trigger : document.getElementById('openSettingsBtn');
+    modalEl.classList.add('open');
+    document.body.classList.add('modal-open');
+    const focusable = modalEl.querySelector('input:not([type="radio"]):not(:disabled), button:not(:disabled)');
+    if (focusable) setTimeout(() => focusable.focus(), 30);
+  }
+  function closeModals() {
+    document.querySelectorAll('.backdrop.open').forEach((m) => m.classList.remove('open'));
+    document.body.classList.remove('modal-open');
+    clearTemporaryReveal(true);
+    if (lastModalTrigger && lastModalTrigger.isConnected) {
+      lastModalTrigger.focus();
+    } else if (document.getElementById('openSettingsBtn')) {
+      document.getElementById('openSettingsBtn').focus();
+    }
+    lastModalTrigger = null;
+  }
 
   function openNewModal() {
     let n = 0;
@@ -2842,14 +3626,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         ? `[Interface]\nPrivateKey = ${lines[0]}\nAddress = 10.0.0.2/32, fd00::2/128\nDNS = 1.1.1.1, 2606:4700:4700::1111\nMTU = 1420\n\n[Peer]\nPublicKey = REPLACE_WITH_SERVER_PUBLIC_KEY\nEndpoint = REPLACE_WITH_SERVER_IP:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n`
         : `[Interface]\nPrivateKey = ${lines[0]}\nAddress = 10.0.0.2/24\n# DNS = 1.1.1.1\n# MTU = 1420\n\n[Peer]\nPublicKey = REPLACE_WITH_SERVER_PUBLIC_KEY\nEndpoint = REPLACE_WITH_SERVER_IP:51820\nAllowedIPs = 10.0.0.0/24\nPersistentKeepalive = 25\n`;
       const w = await writeFileSafe(`${WG_DATA}/${name}.conf`, conf);
-      if (w.errno !== 0) { toast(t('createConfigFailed') + w.stderr, true); return; }
+      if (w.errno !== 0) { toast(t('createConfigFailed') + safeCommandDetail(w.stderr), true); return; }
       closeModals();
+      if (state.editing) cancelEdit();
       state.currentIface = name;
       snapshotGeneration++;
       state.lastGenKeys = { priv: lines[0], pub: lines[1] };
-      document.getElementById('keyPriv').textContent = lines[0];
-      document.getElementById('keyPub').textContent = lines[1];
-      document.getElementById('keyResult').style.display = '';
+      renderKeyResult();
       await refreshSnapshot(false);
       switchTab('config');
       startEdit();
@@ -2868,7 +3651,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       const stop = await run(`'${WGKSU_CMD}' stop '${iface}'`, 15000);
       if (stop.errno !== 0) {
         const detail = (stop.stderr || stop.stdout || String(stop.errno)).trim();
-        toast(t('deleteStopFailed') + detail, true);
+        toast(t('deleteStopFailed') + safeCommandDetail(detail), true);
         return;
       }
       const r = await run(`rm -f '${WG_DATA}/${iface}.conf' '${WG_DATA}/autostart.${iface}' '${WG_DATA}/stayawake.${iface}' '${WG_DATA}/reresolve.${iface}' '${WG_DATA}/autotunnel.${iface}' '${WG_DATA}/autotunnel.${iface}.ssids' '${WG_DATA}/dns.${iface}' '${WG_DATA}/manual_pause.${iface}'`);
@@ -2881,7 +3664,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         resetCache();
         await refreshSnapshot(false);
       } else {
-        toast(t('deleteFailed') + r.stderr, true);
+        toast(t('deleteFailed') + safeCommandDetail(r.stderr), true);
       }
     });
   }
@@ -2890,36 +3673,79 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     const iface = safeIface(state.currentIface);
     const generation = snapshotGeneration;
     if (!iface) return;
-    const r = await writeFileSafe(`${WG_DATA}/reresolve.${iface}`, `RERESOLVE_ENABLED=${enabled ? '1' : '0'}\nRERESOLVE_INTERVAL=${interval}\n`);
+    const safeInterval = String(Math.max(10, parseInt(interval, 10) || 120));
+    const r = await writeFileSafe(`${WG_DATA}/reresolve.${iface}`, `RERESOLVE_ENABLED=${enabled ? '1' : '0'}\nRERESOLVE_INTERVAL=${safeInterval}\n`);
     if (r.errno === 0) {
       if (generation === snapshotGeneration && state.snapshot?.cur === iface) {
         state.snapshot.reresolveEnabled = enabled;
-        state.snapshot.reresolveInterval = String(interval);
+        state.snapshot.reresolveInterval = safeInterval;
         state.cache.auto = '';
         renderAuto();
       }
       toast(t('reresolveSettingsSaved'));
     } else {
-      toast(t('saveFailed') + r.stderr, true);
+      toast(t('saveFailed') + safeCommandDetail(r.stderr), true);
     }
   }
 
   function copyDiag() {
     const s = state.snapshot;
     if (!s) return;
+    const revealed = isScopeRevealed('logs:diag');
+    const redact = revealed ? null : createTextRedactor();
+    const fmt = (value, fallback = '-') => {
+      const v = value || fallback;
+      return redact ? redact(v) : v;
+    };
+    const dns4 = s.dnsStatus?.dns4 ? (revealed ? s.dnsStatus.dns4 : maskIpValue(s.dnsStatus.dns4)) : '-';
+    const dns6 = s.dnsStatus?.dns6 ? (revealed ? s.dnsStatus.dns6 : maskIpValue(s.dnsStatus.dns6)) : '-';
     copyText([
       `Interface: ${s.cur || '-'} (${s.isUp ? 'UP' : 'DOWN'})`,
-      `Network: ${formatCurrentNetText(s.net)}`,
-      `IPv4: ${s.addr4.join(', ') || '-'}`,
-      `IPv6: ${s.addr6.join(', ') || '-'}`,
-      `Tunnel DNS: v4=${s.dnsStatus?.dns4 || '-'}(mode=${s.dnsStatus?.v4Mode}), v6=${s.dnsStatus?.dns6 || '-'}(mode=${s.dnsStatus?.v6Mode}), dotGuard=${s.dnsStatus?.dotGuard}`,
+      `Network: ${formatCurrentNetText(s.net, revealed)}`,
+      `IPv4: ${revealed ? (s.addr4.join(', ') || '-') : (maskIpList(s.addr4) || '-')}`,
+      `IPv6: ${revealed ? (s.addr6.join(', ') || '-') : (maskIpList(s.addr6) || '-')}`,
+      `Tunnel DNS: v4=${dns4}(mode=${s.dnsStatus?.v4Mode || 'off'}), v6=${dns6}(mode=${s.dnsStatus?.v6Mode || 'off'}), dotGuard=${s.dnsStatus?.dotGuard}`,
       `Policy pref 1: IPv4=${s.rule4Ok}, IPv6=${s.rule6Ok}`,
-      `--- IPv4 routes ---\n${s.rawRoute4 || '-'}`,
-      `--- IPv6 routes ---\n${s.rawRoute6 || '-'}`,
-      `--- Endpoint routes ---\n${s.epRoutes || '-'}`,
-      `--- ip -4 rule ---\n${s.rawRule4 || '-'}`,
-      `--- ip -6 rule ---\n${s.rawRule6 || '-'}`
-    ].join('\n'));
+      `--- IPv4 routes ---\n${fmt(s.rawRoute4)}`,
+      `--- IPv6 routes ---\n${fmt(s.rawRoute6)}`,
+      `--- Endpoint routes ---\n${fmt(s.epRoutes)}`,
+      `--- ip -4 rule ---\n${fmt(s.rawRule4)}`,
+      `--- ip -6 rule ---\n${fmt(s.rawRule6)}`
+    ].join('\n'), { masked: !revealed });
+  }
+
+  function copyOverviewField(kind, index = 0) {
+    const snap = state.snapshot;
+    if (!snap) return;
+    if (!isScopeRevealed('overview')) {
+      toast(t('revealToCopyToast'));
+      return;
+    }
+    const idx = Math.max(0, parseInt(index, 10) || 0);
+    let value = '';
+    if (kind === 'addr4') value = snap.addr4[idx] || '';
+    else if (kind === 'addr6') value = snap.addr6[idx] || '';
+    else if (kind === 'dns') value = dnsSummary(snap).copy || '';
+    else if (kind === 'publicKey') value = snap.publicKey || '';
+    else if (kind === 'peerKey' || kind === 'peerEndpoint') {
+      const peers = (snap.wgDump.peerOrder && snap.wgDump.peerOrder.length)
+        ? snap.wgDump.peerOrder
+        : (snap.wgShow?.peers || []).map((p) => p.publicKey);
+      const pk = peers[idx];
+      if (kind === 'peerKey') value = pk || '';
+      else value = pk ? (snap.wgDump.peers[pk]?.endpoint || '') : '';
+      if (value === '(none)') value = '';
+    }
+    if (value) copyText(value);
+  }
+
+  function copyGeneratedKey(which) {
+    if (!state.lastGenKeys) return;
+    if (!isScopeRevealed('keys')) {
+      toast(t('revealToCopyToast'));
+      return;
+    }
+    copyText(which === 'priv' ? state.lastGenKeys.priv : state.lastGenKeys.pub);
   }
 
   function restartPolling() {
@@ -2958,6 +3784,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         const target = sw.dataset.switch;
         if (target && target !== state.currentIface) {
           if (state.editing) cancelEdit();
+          if (state.revealScope) clearTemporaryReveal(true);
           state.currentIface = target;
           snapshotGeneration++;
           state.autoDraft.dirty = false;
@@ -2981,13 +3808,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         await withButtonBusy(resumeBtn, t('btnResumingAuto'), async () => {
           const r = await run(`'${WGKSU_CMD}' auto-tunnel-resume '${iface}'`, 18000);
           if (r.errno === 0) toast(t('autoResumedToast'));
-          else toast(t('actionFailed') + (r.stderr || r.errno), true);
+          else toast(t('actionFailed') + safeCommandDetail(r.stderr || r.errno), true);
           state.cache.overview = '';
           state.cache.overviewStruct = '';
           await refreshSnapshot(false);
         });
         return;
       }
+
+      const cpKind = e.target.closest('[data-copy-kind]');
+      if (cpKind) { copyOverviewField(cpKind.dataset.copyKind, cpKind.dataset.index || 0); return; }
 
       const cp = e.target.closest('[data-copy]');
       if (cp) { copyText(cp.dataset.copy); return; }
@@ -3013,15 +3843,28 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
       const delSsid = e.target.closest('[data-del-ssid]');
       if (delSsid) {
-        state.autoDraft.ssids = state.autoDraft.ssids.filter((s) => s !== delSsid.dataset.delSsid);
-        state.autoDraft.dirty = true;
-        state.cache.auto = '';
-        renderAuto();
+        const idx = Number(delSsid.dataset.delSsid);
+        if (Number.isInteger(idx) && idx >= 0 && idx < state.autoDraft.ssids.length) {
+          state.autoDraft.ssids.splice(idx, 1);
+          state.autoDraft.dirty = true;
+          state.cache.auto = '';
+          renderAuto();
+        }
         return;
       }
 
       const pickSsid = e.target.closest('[data-pick-ssid]');
-      if (pickSsid) { addSsidToDraft(pickSsid.dataset.pickSsid); return; }
+      if (pickSsid) {
+        const idx = Number(pickSsid.dataset.pickSsid);
+        if (Array.isArray(state.savedWifi) && Number.isInteger(idx) && idx >= 0 && idx < state.savedWifi.length) {
+          addSsidToDraft(state.savedWifi[idx]);
+        }
+        return;
+      }
+      if (e.target.closest('[data-pick-current]')) {
+        if (state.snapshot?.net?.transport === 'wifi') addSsidToDraft(state.snapshot.net.wifiSsid);
+        return;
+      }
 
       if (e.target.closest('#addSsidBtn')) {
         const inp = document.getElementById('ssidInput');
@@ -3067,7 +3910,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
       const ref = e.target.closest('[data-refresh]');
       if (ref) {
         state.prefs.refreshMs = parseInt(ref.dataset.refresh, 10) || 0;
-        localStorage.setItem('wgksu_refresh', String(state.prefs.refreshMs));
+        safeStorageSet('wgksu_refresh', String(state.prefs.refreshMs));
         document.querySelectorAll('#refreshSeg .seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.refresh) === state.prefs.refreshMs));
         restartPolling();
         return;
@@ -3083,7 +3926,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     document.addEventListener('change', async (e) => {
       const id = e.target.id;
       const iface = safeIface(state.currentIface);
-      if (id === 'autoEnableToggle') {
+      if (id === 'redactionToggle') {
+        setPersistentRedaction(e.target.checked);
+      } else if (id === 'autoEnableToggle') {
         state.autoDraft.enabled = e.target.checked;
         state.autoDraft.dirty = true;
         state.cache.auto = '';
@@ -3098,7 +3943,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
           toast(on ? t('bootAutoStartEnabled') : t('bootAutoStartDisabled'));
         } else {
           e.target.checked = !on;
-          toast(t('saveFailed') + r.stderr, true);
+          toast(t('saveFailed') + safeCommandDetail(r.stderr), true);
         }
       } else if (id === 'stayAwakeToggle' && iface) {
         const on = e.target.checked;
@@ -3110,7 +3955,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
           toast(on ? t('stayAwakeEnabled') : t('stayAwakeDisabled'));
         } else {
           e.target.checked = !on;
-          toast(t('saveFailed') + r.stderr, true);
+          toast(t('saveFailed') + safeCommandDetail(r.stderr), true);
         }
       } else if (id === 'reresolveToggle' && state.snapshot) {
         saveReresolve(e.target.checked, state.snapshot.reresolveInterval || '120');
@@ -3121,7 +3966,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         const r = await run(`'${WGKSU_CMD}' notification ${on ? 'enable' : 'disable'}`, 10000);
         e.target.disabled = false;
         if (r.errno === 0) toast(on ? t('notifEnabledToast') : t('notifDisabledToast'));
-        else { e.target.checked = !on; toast(t('saveFailed') + (r.stderr || r.errno), true); }
+        else { e.target.checked = !on; toast(t('saveFailed') + safeCommandDetail(r.stderr || r.errno), true); }
       } else if (id === 'commandMountToggle') {
         const on = e.target.checked;
         state.mount.saving = true;
@@ -3130,12 +3975,30 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
         state.mount.saving = false;
         await refreshMountStatus();
         if (r.errno === 0) toast(t('mountSaved'));
-        else toast(t('saveFailed') + (r.stderr || r.stdout || r.errno).trim(), true);
+        else toast(t('saveFailed') + safeCommandDetail(r.stderr || r.stdout || r.errno), true);
       }
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeModals();
+      if (e.key === 'Escape' && document.querySelector('.backdrop.open')) {
+        e.preventDefault();
+        closeModals();
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('[data-copy-kind]')) {
+        e.preventDefault();
+        const el = e.target.closest('[data-copy-kind]');
+        copyOverviewField(el.dataset.copyKind, el.dataset.index || 0);
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('[data-copy]')) {
+        e.preventDefault();
+        copyText(e.target.closest('[data-copy]').dataset.copy);
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && (e.target.id === 'keyPrivRow' || e.target.id === 'keyPubRow')) {
+        e.preventDefault();
+        copyGeneratedKey(e.target.id === 'keyPrivRow' ? 'priv' : 'pub');
+      }
       if (e.key === 'Enter' && e.target.id === 'ssidInput') {
         e.preventDefault();
         addSsidToDraft(e.target.value);
@@ -3151,14 +4014,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     });
     document.getElementById('closeSettingsBtn').addEventListener('click', closeModals);
 
+    document.getElementById('tempRevealBtn').addEventListener('click', () => {
+      if (!state.redact) return;
+      const scope = scopeForCurrentTab();
+      if (isScopeRevealed(scope)) clearTemporaryReveal();
+      else startTemporaryReveal(scope);
+    });
     document.getElementById('toggleSecretBtn').addEventListener('click', () => {
-      state.showSecrets = !state.showSecrets;
-      document.getElementById('toggleSecretBtn').title = state.showSecrets ? t('btnHideSecrets') : t('btnShowSecrets');
-      state.cache.config = '';
-      renderConfig();
+      if (!state.redact) return;
+      if (isScopeRevealed('config')) clearTemporaryReveal();
+      else startTemporaryReveal('config');
     });
     document.getElementById('copyConfigBtn').addEventListener('click', () => {
-      if (state.snapshot && state.snapshot.conf) copyText(state.snapshot.conf);
+      if (state.snapshot && state.snapshot.conf) {
+        const revealed = isScopeRevealed('config');
+        copyText(revealed ? state.snapshot.conf : redactConfigText(state.snapshot.conf), { masked: !revealed });
+      }
     });
     document.getElementById('editConfigBtn').addEventListener('click', startEdit);
     document.getElementById('deleteConfigBtn').addEventListener('click', () => {
@@ -3169,25 +4040,46 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     document.getElementById('saveConfigBtn').addEventListener('click', () => saveConfig(false));
     document.getElementById('saveRestartBtn').addEventListener('click', () => saveConfig(true));
     document.getElementById('cancelEditBtn').addEventListener('click', cancelEdit);
-    document.getElementById('configEditor').addEventListener('input', updateValidation);
+    document.getElementById('configEditor').addEventListener('input', () => {
+      clearTimeout(editorDebounce);
+      editorDebounce = setTimeout(updateValidation, 150);
+    });
 
     document.getElementById('genKeyBtn').addEventListener('click', generateKeypair);
     document.getElementById('insertPrivKeyBtn').addEventListener('click', insertPrivKey);
-    document.getElementById('keyPrivRow').addEventListener('click', () => state.lastGenKeys && copyText(state.lastGenKeys.priv));
-    document.getElementById('keyPubRow').addEventListener('click', () => state.lastGenKeys && copyText(state.lastGenKeys.pub));
+    document.getElementById('keyRevealBtn').addEventListener('click', () => {
+      if (!state.redact) return;
+      if (isScopeRevealed('keys')) clearTemporaryReveal();
+      else startTemporaryReveal('keys');
+    });
+    document.getElementById('keyPrivRow').addEventListener('click', () => copyGeneratedKey('priv'));
+    document.getElementById('keyPubRow').addEventListener('click', () => copyGeneratedKey('pub'));
 
-    document.getElementById('logFilterInput').addEventListener('input', () => renderLogs());
-    document.getElementById('copyRuntimeLogBtn').addEventListener('click', () => state.snapshot && copyText(state.snapshot.runtimeLog || t('noLogEntries')));
+    document.getElementById('logFilterInput').addEventListener('input', () => {
+      clearTimeout(logFilterDebounce);
+      logFilterDebounce = setTimeout(() => renderLogs(), 120);
+    });
+    document.getElementById('copyRuntimeLogBtn').addEventListener('click', () => {
+      if (!state.snapshot) return;
+      const revealed = isScopeRevealed('logs:runtime');
+      const text = revealed ? (state.snapshot.runtimeLog || t('noLogEntries')) : (redactedLogCopy(state.snapshot.runtimeLog) || t('noLogEntries'));
+      copyText(text, { masked: !revealed });
+    });
     document.getElementById('clearRuntimeLogBtn').addEventListener('click', async () => {
       const r = await run(`: > '${WG_DATA}/error.log'`);
       if (r.errno === 0) { if (state.snapshot) state.snapshot.runtimeLog = ''; renderLogs(); toast(t('runtimeLogCleared')); }
-      else toast(t('saveFailed') + r.stderr, true);
+      else toast(t('saveFailed') + safeCommandDetail(r.stderr), true);
     });
-    document.getElementById('copyDnsLogBtn').addEventListener('click', () => state.snapshot && copyText(state.snapshot.dnsLog || t('noLogEntries')));
+    document.getElementById('copyDnsLogBtn').addEventListener('click', () => {
+      if (!state.snapshot) return;
+      const revealed = isScopeRevealed('logs:dns');
+      const text = revealed ? (state.snapshot.dnsLog || t('noLogEntries')) : (redactedLogCopy(state.snapshot.dnsLog) || t('noLogEntries'));
+      copyText(text, { masked: !revealed });
+    });
     document.getElementById('clearDnsLogBtn').addEventListener('click', async () => {
       const r = await run(`: > '${WG_DATA}/reresolve.log'`);
       if (r.errno === 0) { if (state.snapshot) state.snapshot.dnsLog = ''; renderLogs(); toast(t('reresolveLogCleared')); }
-      else toast(t('saveFailed') + r.stderr, true);
+      else toast(t('saveFailed') + safeCommandDetail(r.stderr), true);
     });
 
     document.getElementById('modalNewCancel').addEventListener('click', closeModals);
@@ -3196,17 +4088,29 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
     document.getElementById('modalDelConfirm').addEventListener('click', confirmDelete);
 
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { clearInterval(pollTimer); pollTimer = null; }
+      document.documentElement.classList.toggle('privacy-backgrounded', document.hidden);
+      if (document.hidden) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        if (state.revealScope) clearTemporaryReveal(true);
+      }
       else { refreshSnapshot(false); restartPolling(); }
+    });
+    window.addEventListener('pagehide', () => {
+      document.documentElement.classList.add('privacy-backgrounded');
+      if (state.revealScope) clearTemporaryReveal(true);
+    });
+    window.addEventListener('pageshow', () => {
+      document.documentElement.classList.toggle('privacy-backgrounded', document.hidden);
     });
   }
 
   applyTheme(state.prefs.theme);
   bindEvents();
-  loadLocalization(state.prefs.lang).then(async () => {
-    await refreshSnapshot(false);
+  syncPrivacyUi();
+  renderKeyResult();
+  Promise.all([loadLocalization(state.prefs.lang), refreshSnapshot(false)]).then(() => {
     restartPolling();
-    refreshMountStatus();
   });
 })();
 </script>

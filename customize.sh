@@ -122,16 +122,36 @@ fi
 
 # install binaries
 ui_print "- $install_binaries_installing"
-# Remove the legacy companion ID used by earlier module revisions. Android
-# cannot migrate a package name; remove its old status notification before
-# the opt-in replacement is installed by `wgksu notification enable`.
+# Older releases enabled notifications by default and installed this APK.
+# Preserve that choice on upgrade if there is no explicit preference. The
+# package is the strongest signal; the old state/PID/APK also cover users who
+# removed the app after an earlier upgrade. Fresh installs remain opt-in.
+legacy_notif_installed=0
 if command -v pm >/dev/null 2>&1 && pm path --user 0 com.wireguard.ksu.status >/dev/null 2>&1; then
+  legacy_notif_installed=1
+fi
+if [ ! -f "$wg_data/notification" ] && {
+    [ "$legacy_notif_installed" = 1 ] ||
+    [ -f "$wg_data/.notification_state" ] ||
+    [ -f "$wg_data/notifwatch.pid" ] ||
+    [ -f "$wg_data/wgksu-status.apk" ];
+  }; then
+  printf 'NOTIFICATION_ENABLED=1\n' > "$wg_data/notification"
+  chmod 644 "$wg_data/notification" 2>/dev/null || true
+fi
+
+# Android cannot migrate the package name, so cancel and remove the old
+# companion. The boot notification watcher installs the renamed companion.
+if [ "$legacy_notif_installed" = 1 ]; then
   if command -v am >/dev/null 2>&1; then
     am broadcast --user 0 -n com.wireguard.ksu.status/.StatusReceiver \
       -a com.wireguard.ksu.status.CANCEL >/dev/null 2>&1 || true
   fi
   pm uninstall com.wireguard.ksu.status >/dev/null 2>&1 || true
 fi
+# Earlier revisions also kept that legacy APK in the data directory. It must
+# never be installed again: it cannot provide the renamed receiver package.
+rm -f "$wg_data/wgksu-status.apk"
 # overlay mount
 mkdir -p "$MODPATH/system/bin"
 cp -f "$MODPATH/wg" "$MODPATH/system/bin/"
@@ -150,15 +170,154 @@ chmod 755 "$wg_data/wg" "$wg_data/wgksu"
 # Never leave an old transport worker serving traffic after an L3 upgrade.
 # Revocation closes its nonpersistent TUN; reconciliation cleans owned rules.
 rm -f "$wg_data/wgksu-proxy" "$wg_data"/.tether6proxy/*.lease "$wg_data/tether-l3-plan.sh"
+# Stop old-generation daemons before the new wgksu performs PackageManager work.
+stop_old_notification_workers() {
+  upgrade_proc_starttime() (
+    ups_root="$1"
+    ups_pid="$2"
+    ups_line=$(cat "$ups_root/$ups_pid/stat" 2>/dev/null) || return 1
+    case "$ups_line" in *") "*) ups_fields=${ups_line##*) } ;; *) return 1 ;; esac
+    # shellcheck disable=SC2086 # /proc/stat fields are whitespace-delimited numeric tokens.
+    set -- $ups_fields
+    [ "$#" -ge 20 ] || return 1
+    shift 19
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$1"
+  )
+
+  upgrade_worker_matches() {
+    uw_pid="$1"
+    uw_marker="$2"
+    uw_start="$3"
+    uw_root="$4"
+    [ -r "$uw_root/$uw_pid/cmdline" ] || return 1
+    [ -n "$uw_start" ] || return 1
+    [ "$(upgrade_proc_starttime "$uw_root" "$uw_pid" 2>/dev/null)" = "$uw_start" ] || return 1
+    # shellcheck disable=SC2002 # Cat keeps a disappearing proc file from causing a redirection diagnostic.
+    cat "$uw_root/$uw_pid/cmdline" 2>/dev/null | tr '\000' '\n' |
+      awk -v script="${MODPATH:-/data/adb/modules_update/WireGuard-KSU}/wgksu" -v data="$wg_data/wgksu" -v sys="/system/bin/wgksu" \
+        -v legacy="/data/adb/wireguard/wgksu" -v module="/data/adb/modules/WireGuard-KSU/wgksu" \
+        -v module_bin="/data/adb/modules/WireGuard-KSU/system/bin/wgksu" -v staged="/data/adb/modules_update/WireGuard-KSU/wgksu" \
+        -v staged_bin="/data/adb/modules_update/WireGuard-KSU/system/bin/wgksu" -v stage_bin="${MODPATH:-/data/adb/modules_update/WireGuard-KSU}/system/bin/wgksu" \
+        -v subcmd="$uw_marker" '
+        (previous == script || previous == data || previous == sys || previous == legacy ||
+         previous == module || previous == module_bin || previous == staged || previous == staged_bin || previous == stage_bin) &&
+         $0 == subcmd { found = 1 }
+        { previous = $0 }
+        END { exit found ? 0 : 1 }
+      '
+  }
+
+  sown_proc_root=${WGKSU_PROC_ROOT:-/proc}
+  sown_stopped=""
+  for sown_pidfile in "$wg_data/notifwatch.pid" "$wg_data/autotunnel.pid"; do
+    [ -f "$sown_pidfile" ] || continue
+    sown_pid=$(cat "$sown_pidfile" 2>/dev/null)
+    sown_marker=notif-watch
+    case "$sown_pidfile" in *autotunnel.pid) sown_marker=auto-tunnel-watch ;; esac
+    case "$sown_pid" in
+      ''|*[!0-9]*)
+        rm -f "$sown_pidfile"
+        continue
+        ;;
+      *)
+        if [ "$sown_pid" != "$$" ]; then
+          sown_start=$(upgrade_proc_starttime "$sown_proc_root" "$sown_pid" 2>/dev/null || true)
+          if [ -z "$sown_start" ] && kill -0 "$sown_pid" 2>/dev/null; then
+            continue
+          fi
+          if upgrade_worker_matches "$sown_pid" "$sown_marker" "$sown_start" "$sown_proc_root"; then
+            kill "$sown_pid" 2>/dev/null || true
+            sown_stopped="$sown_stopped $sown_pid:$sown_start"
+          fi
+        fi
+        ;;
+    esac
+    if [ "$(cat "$sown_pidfile" 2>/dev/null)" = "$sown_pid" ]; then
+      sown_after_start=$(upgrade_proc_starttime "$sown_proc_root" "$sown_pid" 2>/dev/null || true)
+      if ! kill -0 "$sown_pid" 2>/dev/null ||
+          { [ -n "$sown_start" ] && [ "$sown_after_start" = "$sown_start" ]; }; then
+        rm -f "$sown_pidfile"
+      fi
+    fi
+  done
+  for sown_entry in "$sown_proc_root"/[0-9]*; do
+    [ -d "$sown_entry" ] || continue
+    sown_pid=${sown_entry##*/}
+    [ "$sown_pid" != "$$" ] || continue
+    sown_start=$(upgrade_proc_starttime "$sown_proc_root" "$sown_pid" 2>/dev/null || true)
+    upgrade_worker_matches "$sown_pid" notif-status-watch "$sown_start" "$sown_proc_root" || continue
+    kill "$sown_pid" 2>/dev/null || true
+    sown_stopped="$sown_stopped $sown_pid:$sown_start"
+  done
+  # Unit fixtures use a fake proc tree and mocked kill; only poll real PIDs
+  # when operating against the kernel's process table.
+  [ "$sown_proc_root" = /proc ] || return 0
+  for sown_generation in $sown_stopped; do
+    sown_pid=${sown_generation%%:*}
+    sown_start=${sown_generation#*:}
+    sown_wait=0
+    while [ "$sown_wait" -lt 20 ] && kill -0 "$sown_pid" 2>/dev/null; do
+      if ! upgrade_worker_matches "$sown_pid" notif-watch "$sown_start" "$sown_proc_root" &&
+          ! upgrade_worker_matches "$sown_pid" auto-tunnel-watch "$sown_start" "$sown_proc_root" &&
+          ! upgrade_worker_matches "$sown_pid" notif-status-watch "$sown_start" "$sown_proc_root"; then
+        break
+      fi
+      sleep 0.1
+      sown_wait=$((sown_wait + 1))
+    done
+    if kill -0 "$sown_pid" 2>/dev/null &&
+        [ "$(upgrade_proc_starttime "$sown_proc_root" "$sown_pid" 2>/dev/null || true)" = "$sown_start" ] &&
+        { upgrade_worker_matches "$sown_pid" notif-watch "$sown_start" "$sown_proc_root" ||
+          upgrade_worker_matches "$sown_pid" auto-tunnel-watch "$sown_start" "$sown_proc_root" ||
+          upgrade_worker_matches "$sown_pid" notif-status-watch "$sown_start" "$sown_proc_root"; }; then
+      if kill -KILL "$sown_pid" 2>/dev/null; then
+        sown_after_start=$(upgrade_proc_starttime "$sown_proc_root" "$sown_pid" 2>/dev/null || true)
+        [ -z "$sown_after_start" ] || [ "$sown_after_start" = "$sown_start" ] || continue
+      fi
+    fi
+  done
+}
+
+stop_old_notification_workers
+# Keep a stable staged copy until the framework promotes its module directory.
+# This prevents the new data-dir worker from selecting an old active-module APK
+# during the short interval between customize.sh and module activation.
+upgrade_workers_safe=1
+if [ -f "$MODPATH/companion/wgksu-status.apk" ]; then
+  if ! cp -f "$MODPATH/companion/wgksu-status.apk" "$wg_data/.companion_pending.apk.tmp.$$" ||
+      ! mv -f "$wg_data/.companion_pending.apk.tmp.$$" "$wg_data/.companion_pending.apk"; then
+    rm -f "$wg_data/.companion_pending.apk.tmp.$$"
+    upgrade_workers_safe=0
+  fi
+fi
+# An enabled notification setting must be reconciled during module upgrade,
+# even if a previous broken upgrade already removed the legacy package and its
+# migration markers. Use wgksu's installer/permission/broadcast path so the
+# same validation and retry behavior applies as during normal operation.
+if grep -q '^NOTIFICATION_ENABLED=1$' "$wg_data/notification" 2>/dev/null &&
+    [ -f "$MODPATH/companion/wgksu-status.apk" ] && command -v pm >/dev/null 2>&1; then
+  WGKSU_COMPANION_APK="$MODPATH/companion/wgksu-status.apk" WGKSU_NO_DAEMON=1 \
+    sh "$wg_data/wgksu" notification sync >/dev/null 2>&1 || true
+fi
+# The staged script is removed below and an overlay may still expose an older
+# path during installation. Use the freshly copied data-directory script to
+# restore only workers that are currently needed by running tunnels,
+# Auto-Tunnel, or enabled notifications.
+if [ -x "$wg_data/wgksu" ] && [ "$upgrade_workers_safe" = 1 ]; then
+  WGKSU_COMPANION_APK='' WGKSU_NO_DAEMON=0 \
+    "$wg_data/wgksu" notif-ensure >/dev/null 2>&1 || true
+fi
 # The optional status companion is deliberately not installed with the module.
-# `wgksu notification enable` installs it on demand after the user opts in.
-# Keeping the APK in the module payload lets that command work without a
-# network connection while avoiding an unsolicited package/notification.
+# Fresh installs remain opt-in; the bundled APK is installed on demand.
 rm -f "$MODPATH/wg" "$MODPATH/wgksu" "$MODPATH/wgksu-ra" "$MODPATH/wgksu-policy" "$MODPATH/wg0.conf.example"
 
 # permissions
 ui_print "- $install_permissions_setting"
 set_perm_recursive "$MODPATH" 0 0 0755 0644
+for stage_script in "$MODPATH/service.sh" "$MODPATH/boot-completed.sh"; do
+  [ ! -f "$stage_script" ] || set_perm "$stage_script" 0 0 0755
+done
 set_perm "$MODPATH/system/bin/wg" 0 0 0755
 set_perm "$MODPATH/system/bin/wgksu" 0 0 0755
 

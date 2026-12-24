@@ -2,7 +2,9 @@
 
 The status notification app is not installed by module installation. It is
 built into the module ZIP and installed only after a user runs
-`wgksu notification enable`; the setting is off by default.
+`wgksu notification enable`; the setting is off by default on fresh installs.
+Upgrades from releases that used the legacy companion preserve its enabled
+notification setting unless the user had explicitly disabled notifications.
 
 ## Building
 

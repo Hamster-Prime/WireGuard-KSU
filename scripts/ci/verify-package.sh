@@ -30,6 +30,7 @@ translations/en/strings.sh
 translations/ru/strings.sh
 translations/zh/strings.sh
 companion/wgksu-status.apk
+service.sh
 boot-completed.sh
 customize.sh
 uninstall.sh

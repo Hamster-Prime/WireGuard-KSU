@@ -3,6 +3,8 @@
 set -eu
 
 repo_dir=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+# Run product scripts under the shell being tested (defaults to sh).
+test_shell=${WGKSU_TEST_SHELL:-sh}
 test_tmp=$(mktemp -d)
 test_data="$test_tmp/data"
 test_module="$test_tmp/modules/WireGuard-KSU"
@@ -218,7 +220,7 @@ run_wgksu() {
     WGKSU_TEST_STATE="$test_state" \
     WGKSU_TEST_PDNS="${WGKSU_TEST_PDNS:-opportunistic}" \
     WGKSU_TEST_NO_IP6_NAT="${WGKSU_TEST_NO_IP6_NAT:-0}" \
-    sh "$test_wgksu" "$@"
+    "$test_shell" "$test_wgksu" "$@"
 }
 
 echo "1. Dual-stack DNS = 10.10.10.1, fd42::1 installs v4+v6 DNAT, SNAT, DNS host routes, DoT guard, and flushes netd cache"

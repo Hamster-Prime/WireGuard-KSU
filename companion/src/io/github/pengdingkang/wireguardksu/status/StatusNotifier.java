@@ -17,14 +17,25 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 public final class StatusNotifier {
-    public static final String CHANNEL_ID = "wgksu_status_v1";
+    // Channel importance is immutable after creation. Bump the ID so devices
+    // that already created the old low-importance channel get a visible one.
+    public static final String CHANNEL_ID = "wgksu_status_v2";
+    private static final String[] LEGACY_CHANNEL_IDS = {"wgksu_status_v1"};
     public static final int NOTIF_ID = 1001;
+
+    /** Ordered-broadcast result: the notification was handed to NotificationManager. */
+    public static final int RESULT_POSTED = 7135;
+    /** Missing POST_NOTIFICATIONS, also the legacy combined failure code. */
+    public static final int RESULT_BLOCKED = 7136;
+    /** Disabled channel or app. Do not change the user's settings. */
+    public static final int RESULT_USER_BLOCKED = 7137;
 
     public static final String ACTION_UPDATE = "io.github.pengdingkang.wireguardksu.status.UPDATE";
     public static final String ACTION_CANCEL = "io.github.pengdingkang.wireguardksu.status.CANCEL";
     public static final String ACTION_START = "io.github.pengdingkang.wireguardksu.status.ACTION_START";
     public static final String ACTION_STOP = "io.github.pengdingkang.wireguardksu.status.ACTION_STOP";
     public static final String ACTION_RESUME_AUTO = "io.github.pengdingkang.wireguardksu.status.ACTION_RESUME_AUTO";
+    public static final String ACTION_DISMISSED = "io.github.pengdingkang.wireguardksu.status.ACTION_DISMISSED";
 
     private static final String PREFS = "wgksu_status_cache";
 
@@ -81,27 +92,82 @@ public final class StatusNotifier {
     }
 
     public static void cancel(Context ctx) {
+        // Forget the cached state as well: a later dismissal callback or package
+        // update must never resurrect a notification the user turned off.
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply();
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.cancel(NOTIF_ID);
         }
     }
 
-    public static boolean post(Context ctx, String state, String iface, String ip4, String ip6,
-                            String mtu, String dns, String net, String blocked) {
+    /**
+     * Re-post the last status received from wgksu. Used after the app package is
+     * replaced (Android cancels its notifications) and when an active tunnel's
+     * status is swiped away on Android 14+, where ongoing notifications of a
+     * non-foreground-service app are dismissible.
+     *
+     * @param onlyRunning only re-post when the cached tunnel state is running
+     */
+    public static boolean repostCached(Context ctx, boolean onlyRunning) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String state = sp.getString("state", "");
+        if (TextUtils.isEmpty(state)) return false;
+        if (onlyRunning && !"running".equals(state)) return false;
+        return post(ctx, state,
+                sp.getString("iface", "wg0"),
+                sp.getString("ip4", ""),
+                sp.getString("ip6", ""),
+                sp.getString("mtu", ""),
+                sp.getString("dns", ""),
+                sp.getString("net", ""),
+                sp.getString("blocked", "")) != 0;
+    }
+
+    private static int notificationAccess(Context ctx, NotificationManager nm) {
+        try {
+            NotificationChannel ch = nm.getNotificationChannel(CHANNEL_ID);
+            if (ch != null && ch.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return RESULT_USER_BLOCKED;
+            }
+            if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(
+                    "android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                // wgksu checks USER_SET / USER_FIXED before attempting a grant.
+                return RESULT_BLOCKED;
+            }
+            return nm.areNotificationsEnabled() ? RESULT_POSTED : RESULT_USER_BLOCKED;
+        } catch (RuntimeException unavailable) {
+            return 0;
+        }
+    }
+
+    public static boolean canShow(Context ctx) {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        return nm != null && notificationAccess(ctx, nm) == RESULT_POSTED;
+    }
+
+    /**
+     * Builds and posts the status notification.
+     *
+     * @return a delivery or access result, or 0 for a transient service failure.
+     */
+    public static int post(Context ctx, String state, String iface, String ip4, String ip6,
+                           String mtu, String dns, String net, String blocked) {
         try {
             File dir = ctx.getFilesDir();
             if (!dir.exists()) dir.mkdirs();
         } catch (Throwable ignored) {
         }
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return false;
+        if (nm == null) return 0;
 
         String lang = Locale.getDefault().getLanguage();
         boolean isZh = "zh".equalsIgnoreCase(lang);
         boolean isRu = "ru".equalsIgnoreCase(lang);
 
         ensureChannel(nm, isZh, isRu);
+        int access = notificationAccess(ctx, nm);
+        if (access != RESULT_POSTED) return access;
 
         boolean running = "running".equals(state);
         boolean starting = "starting".equals(state);
@@ -194,6 +260,14 @@ public final class StatusNotifier {
                 ctx, 10, panelIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        // Android 14+ lets users swipe away ongoing notifications of apps
+        // without a foreground service. Get a callback so an active tunnel's
+        // status can be restored instead of silently disappearing for good.
+        Intent dismissIntent = new Intent(ctx, ActionReceiver.class).setAction(ACTION_DISMISSED);
+        PendingIntent dismissPi = PendingIntent.getBroadcast(
+                ctx, 30, dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
         Notification.Builder builder = new Notification.Builder(ctx, CHANNEL_ID)
                 .setSmallIcon(running ? R.drawable.ic_stat_wg : R.drawable.ic_stat_wg_off)
                 .setContentTitle(title)
@@ -201,6 +275,7 @@ public final class StatusNotifier {
                 .setSubText(subText)
                 // The notification body is status-only. Only its labelled panel action opens UI.
                 .setContentIntent(null)
+                .setDeleteIntent(dismissPi)
                 // A disconnected/paused status is informational and may be
                 // dismissed. Keep the notification pinned only while the
                 // tunnel is active or a transition is in progress.
@@ -251,21 +326,84 @@ public final class StatusNotifier {
         String panelLabel = isZh ? "控制面板" : (isRu ? "Панель" : "Control Panel");
         builder.addAction(new Notification.Action.Builder(null, panelLabel, panelPi).build());
 
-        nm.notify(NOTIF_ID, builder.build());
-        return true;
+        try {
+            nm.notify(NOTIF_ID, builder.build());
+        } catch (SecurityException revoked) {
+            int current = notificationAccess(ctx, nm);
+            return current == RESULT_POSTED ? 0 : current;
+        } catch (RuntimeException unavailable) {
+            return 0;
+        }
+        return RESULT_POSTED;
     }
 
     private static void ensureChannel(NotificationManager nm, boolean isZh, boolean isRu) {
         String name = isZh ? "WireGuard 运行状态" : (isRu ? "Статус WireGuard" : "WireGuard Status");
+        NotificationChannel legacyChannel = null;
+        // Once an older version has already deleted v1, Android exposes no
+        // retained channel snapshot from which its user settings can be read.
+        for (String legacy : LEGACY_CHANNEL_IDS) {
+            try {
+                legacyChannel = nm.getNotificationChannel(legacy);
+            } catch (Throwable ignored) {
+                legacyChannel = null;
+            }
+            if (legacyChannel != null) break;
+        }
+        if (legacyChannel == null) {
+            NotificationChannel current = nm.getNotificationChannel(CHANNEL_ID);
+            if (current != null) {
+                // Preserve the user's channel settings when the locale changes.
+                if (!TextUtils.equals(name, current.getName())) {
+                    current.setName(name);
+                    nm.createNotificationChannel(current);
+                }
+                return;
+            }
+        }
+        // Channel settings are immutable after creation. Preserve an explicit
+        // block during migration; otherwise use the visible v2 default so the
+        // old low-importance default does not hide the status icon on OEM UI.
+        int importance = legacyChannel != null &&
+                legacyChannel.getImportance() == NotificationManager.IMPORTANCE_NONE
+                ? NotificationManager.IMPORTANCE_NONE
+                : NotificationManager.IMPORTANCE_DEFAULT;
         // Status updates should not interrupt the user when notifications are
         // explicitly enabled; actions remain available from the shade.
-        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, name, NotificationManager.IMPORTANCE_LOW);
-        ch.setSound(null, null);
-        ch.enableVibration(false);
-        ch.enableLights(false);
-        ch.setShowBadge(false);
-        ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        // Keep the channel visible in the status bar.  IMPORTANCE_LOW is
+        // treated as a silent/minimized notification by some Android/OEM
+        // SystemUI builds and can hide its status-bar icon entirely.  The
+        // channel remains quiet via the explicit sound/vibration settings.
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, name, importance);
+        if (legacyChannel != null) {
+            // Migrate the user-configurable presentation properties that are
+            // exposed by the public API. Importance is handled above because
+            // the v1 default itself was too low for reliable status-bar icons.
+            ch.setSound(legacyChannel.getSound(), legacyChannel.getAudioAttributes());
+            // Setting the pattern also changes the enabled flag on Android.
+            ch.setVibrationPattern(legacyChannel.getVibrationPattern());
+            ch.enableVibration(legacyChannel.shouldVibrate());
+            ch.enableLights(legacyChannel.shouldShowLights());
+            ch.setLightColor(legacyChannel.getLightColor());
+            ch.setShowBadge(legacyChannel.canShowBadge());
+            ch.setLockscreenVisibility(legacyChannel.getLockscreenVisibility());
+        } else {
+            ch.setSound(null, null);
+            ch.enableVibration(false);
+            ch.enableLights(false);
+            ch.setShowBadge(false);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        }
         nm.createNotificationChannel(ch);
+        // The v1 channel was created with IMPORTANCE_LOW, which Pixel/AOSP
+        // SystemUI hides from the status bar by default. Remove it so it no
+        // longer shows up as a stale, silent entry in the app's settings.
+        for (String legacy : LEGACY_CHANNEL_IDS) {
+            try {
+                nm.deleteNotificationChannel(legacy);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static int resolveAccentColor(Context ctx, boolean running) {

@@ -1,3 +1,11 @@
+# WireGuard KSU v1.3.1
+
+## Notification upgrade repair
+
+- Restore and refresh the status companion during upgrades when notifications are enabled, rather than relying only on a later boot watcher.
+- Preserve the legacy notification choice and immediately re-install/grant the renamed companion and publish an initial status.
+- Use a new default-importance notification channel so status icons remain visible on Android 17 and devices retaining an older low-importance channel.
+
 # WireGuard KSU v1.3.0
 
 ## Localization and WebUI

@@ -13,14 +13,13 @@ test_bin="$test_tmp/bin"
 test_state="$test_tmp/state"
 test_notif_dir="$test_tmp/app_files"
 test_wgksu="$test_tmp/wgksu"
+test_shell=${WGKSU_TEST_SHELL:-sh}
 notif_daemon_pid=""
-notif_poll_pid=""
 
 cleanup() {
   if [ -f "$test_state/inotify.pid" ]; then
     kill "$(cat "$test_state/inotify.pid")" 2>/dev/null || true
   fi
-  [ -z "$notif_poll_pid" ] || kill "$notif_poll_pid" 2>/dev/null || true
   if [ -n "$notif_daemon_pid" ]; then
     kill "$notif_daemon_pid" 2>/dev/null || true
     wait "$notif_daemon_pid" 2>/dev/null || true
@@ -126,15 +125,24 @@ case "$obj" in
       show)
         if [ "$family" = "6" ] && [ "${1:-}" = "table" ] && [ "${2:-}" = "main" ] &&
             [ "${3:-}" = "::/0" ]; then
-          # Kernel's IPv6 default isn't in main (it is in Android's net table).
+          # The Android net table must not contribute entries to main.
+          grep -E '^(default|::/0) ' "$mf" 2>/dev/null || true
           exit 0
         elif [ "${1:-}" = "table" ] && [ "${2:-}" = "wlan0" ]; then
+          # Android removes the Wi-Fi network table once mobile data takes over.
+          [ "$(cat "$state/transport" 2>/dev/null)" != mobile ] || exit 0
           [ "$family" = "4" ] && printf 'default via 192.168.1.1 dev wlan0\n'
-          [ "$family" = "6" ] && printf 'default via fe80::1 dev wlan0\n'
+          [ "$family" = "6" ] && cat "$state/routes6.1017"
+        elif [ "${1:-}" = "table" ] && [ "${2:-}" = "rmnet1" ]; then
+          [ "$family" = "4" ] && printf 'default via 10.64.0.1 dev rmnet1\n'
         elif [ "${1:-}" = "table" ] && [ "${2:-}" = "main" ]; then
           shift 2
           [ -f "$mf" ] || exit 0
-          [ -n "${1:-}" ] && grep -E "^(${1}|${1%/*}) " "$mf" || cat "$mf"
+          if [ -n "${1:-}" ]; then
+            grep -E "^(${1}|${1%/*}) " "$mf" || true
+          else
+            cat "$mf"
+          fi
         fi
         ;;
       replace|add)
@@ -182,12 +190,39 @@ case "$1" in
       *) exit 1 ;;
     esac
     ;;
+  install-existing)
+    if [ "${2:-}" = --user ] && [ "${3:-}" = 0 ] &&
+        [ "${4:-}" = io.github.pengdingkang.wireguardksu.status ] &&
+        [ -f "$state/companion.apk-present" ]; then
+      : > "$state/companion.installed"
+      exit 0
+    fi
+    exit 1
+    ;;
   install)
-    : > "$state/companion.installed"
+    [ ! -f "$state/pm-unavailable" ] || exit 1
+    if [ -f "$state/slow-install" ]; then
+      : > "$state/install-started"
+      sleep 2
+    fi
+    # The last argument is the APK. A pre-rename payload installs successfully
+    # but provides only the legacy package, like it does on a device.
+    for apk do :; done
+    if grep -q 'legacy companion' "$apk" 2>/dev/null; then
+      : > "$state/legacy-companion.installed"
+      rm -f "$state/companion.installed" "$state/companion.apk-present"
+    else
+      : > "$state/companion.apk-present"
+      : > "$state/companion.installed"
+    fi
     exit 0
     ;;
   uninstall)
-    [ "$2" != com.wireguard.ksu.status ] || rm -f "$state/legacy-companion.installed"
+    if [ "${2:-}" = --user ] && [ "${3:-}" = 0 ]; then
+      [ "${4:-}" != io.github.pengdingkang.wireguardksu.status ] || rm -f "$state/companion.installed"
+    elif [ "${2:-}" = com.wireguard.ksu.status ]; then
+      rm -f "$state/legacy-companion.installed"
+    fi
     exit 0
     ;;
   grant) exit 0 ;;
@@ -202,6 +237,19 @@ fi
 printf 'am %s\n' "$*" >> "$WGKSU_TEST_STATE/am.log"
 if [ "${1:-}" = broadcast ]; then
   if [ -f "$WGKSU_TEST_STATE/no-ack" ]; then echo 'Broadcast completed: result=0'
+  elif [ -f "$WGKSU_TEST_STATE/channel-blocked" ]; then
+    case " $* " in
+      *" --es result_protocol 2 "*) echo 'Broadcast completed: result=7137' ;;
+      *) echo 'Broadcast completed: result=7136' ;;
+    esac
+  elif [ -f "$WGKSU_TEST_STATE/blocked" ]; then
+    # The companion reports a revoked permission until it is granted again,
+    # or permanently when the user blocked it in system settings.
+    if [ -f "$WGKSU_TEST_STATE/blocked-by-user" ] || ! grep -q '^pm grant' "$WGKSU_TEST_STATE/pm.log" 2>/dev/null; then
+      echo 'Broadcast completed: result=7136'
+    else
+      echo 'Broadcast completed: result=7135'
+    fi
   else echo 'Broadcast completed: result=7135'; fi
   exit 0
 fi
@@ -272,7 +320,14 @@ case "$1" in
     ;;
   dnsresolver) exec "$(dirname "$0")/render-resolver" ;;
   package)
-    if [ "${2:-}" = "me.weishu.kernelsu" ]; then
+    if [ "${2:-}" = io.github.pengdingkang.wireguardksu.status ]; then
+      echo permission >> "$WGKSU_TEST_STATE/permission-checks"
+      if [ -f "$WGKSU_TEST_STATE/permission-user-set" ]; then
+        printf 'android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SET|USER_FIXED ]\n'
+      else
+        printf 'android.permission.POST_NOTIFICATIONS: granted=false, flags=[]\n'
+      fi
+    elif [ "${2:-}" = "me.weishu.kernelsu" ]; then
       printf '  Activity Resolver Table:\n    me.weishu.kernelsu/.ui.custom.WebUIActivity filter 1234\n'
     elif [ "${WGKSU_TEST_CUSTOM_MANAGER:-0}" = 1 ] && [ "${2:-}" = org.hidden.control ]; then
       printf '  Activity Resolver Table:\n    org.hidden.control/.ui.custom.WebUIActivity filter 5678\n'
@@ -294,8 +349,11 @@ cp "$repo_dir/tests/helpers/mock-settings" "$test_bin/settings"
 
 chmod 755 "$test_bin/"*
 
+mkdir "$test_tmp/system"
+cp "$test_bin/ip" "$test_tmp/system/ip"
 sed -e "s|^wg_data=.*|wg_data=\"$test_data\"|" \
     -e "s|^wg_module=.*|wg_module=\"$test_module\"|" \
+    -e "s|/system/bin/ip|$test_tmp/system/ip|g" \
     "$repo_dir/wgksu" > "$test_wgksu"
 chmod 755 "$test_wgksu"
 
@@ -307,7 +365,7 @@ run_wgksu() {
     WGKSU_TEST_STATE="$test_state" \
     WGKSU_TEST_LOCALE=zh-CN \
     WGKSU_TEST_WIFI_SSID="${WGKSU_TEST_WIFI_SSID:-Coffee_Guest}" \
-    sh "$test_wgksu" "$@"
+    "$test_shell" "$test_wgksu" "$@"
 }
 
 cat > "$test_state/dumpsys.dnsresolver" <<'DNS'
@@ -334,7 +392,52 @@ EOF
 # Model Android's existing underlay default route; full-tunnel AllowedIPs must
 # be represented by split /1 routes rather than replacing that route.
 printf 'default via 192.168.1.1 dev wlan0\n' > "$test_state/routes4.main"
-printf 'default via fe80::1 dev wlan0\n' > "$test_state/routes6.main"
+printf 'default via fe80::1 dev wlan0\n' > "$test_state/routes6.1017"
+
+# A separate invocation keeps the initial state and the conflict rollback
+# independent of the long notification installation/daemon scenarios below.
+if [ "${1:-}" = --startup ]; then
+  echo "Notification START with inherited standalone ash and a shadowing ip applet"
+  # In the managers' BusyBox, an unqualified ip gives this same misleading
+  # IPv6 result for table main. Other calls still use the normal command fake.
+  cat > "$test_bin/ip" <<'EOF'
+#!/bin/sh
+if [ "$*" = '-6 route show table main ::/0' ]; then
+  cat "$WGKSU_TEST_STATE/routes6.1017"
+  exit 0
+fi
+exec "$WGKSU_TEST_STATE/../system/ip" "$@"
+EOF
+  export ASH_STANDALONE=1 WGKSU_TEST_TUNNEL_ENV="$test_state/tunnel-env"
+  printf 'NOTIFICATION_ENABLED=1\n' > "$test_data/notification"
+  printf 'start\n' > "$test_notif_dir/action.req"
+  run_wgksu notif-handle
+  [ ! -e "$test_notif_dir/action.req" ] || fail "start request was not consumed"
+  [ -f "$test_state/ifaces/wg0.up" ] || fail "notification failed to start wg0: $(cat "$test_data/error.log")"
+  grep -Fxq '::/0 dev wg0 metric 50' "$test_state/routes6.main" || fail "IPv6 default missing"
+  grep -q -- '--es state running.*--es iface wg0' "$test_state/am.log" || fail "missing running state"
+  ! grep -q 'failed at AllowedIPs' "$test_data/error.log" || fail "false AllowedIPs rollback"
+  [ "$(cat "$WGKSU_TEST_TUNNEL_ENV")" = unset ] || fail "busybox sh inherited ASH_STANDALONE"
+
+  echo "Notification START rolls back on a real IPv6 main-table conflict"
+  run_wgksu stop wg0 >/dev/null
+  [ ! -e "$test_state/ifaces/wg0.exists" ] || fail "failed to reset wg0"
+  cp "$test_state/routes6.1017" "$test_state/routes6.main"
+  : > "$test_state/am.log"
+  : > "$test_data/error.log"
+  printf 'start\n' > "$test_notif_dir/action.req"
+  run_wgksu notif-handle
+  [ ! -e "$test_notif_dir/action.req" ] || fail "second start request was not consumed"
+  [ ! -e "$test_state/ifaces/wg0.exists" ] || fail "conflicting tunnel was not rolled back"
+  grep -Fq 'refusing to replace existing IPv6 route for AllowedIPs ::/0' "$test_data/error.log" ||
+    fail "did not protect the real IPv6 route"
+  grep -Fq 'startup failed at AllowedIPs; rolling back interface' "$test_data/error.log" ||
+    fail "missing rollback diagnostic"
+  cmp -s "$test_state/routes6.1017" "$test_state/routes6.main" || fail "external default was changed"
+  ! grep -q -- '--es state running' "$test_state/am.log" || fail "published a failed start"
+  echo "notification startup regressions passed"
+  exit 0
+fi
 
 echo "1. Starting wg0 auto-installs companion APK, grants POST_NOTIFICATIONS, and broadcasts running state"
 run_wgksu start wg0 >/dev/null
@@ -349,13 +452,39 @@ grep -q 'pm install -r -g .*wgksu-status.apk' "$test_state/pm.log" || fail "comp
 grep -q 'pm grant io.github.pengdingkang.wireguardksu.status android.permission.POST_NOTIFICATIONS' "$test_state/pm.log" || fail "POST_NOTIFICATIONS not granted"
 grep -q 'io.github.pengdingkang.wireguardksu.status.UPDATE.*--es state running.*--es iface wg0.*--es ip4 10.10.10.4.*--es ip6 fd42::2.*--es dns 10.10.10.1' "$test_state/am.log" || fail "missing running notification broadcast: $(cat "$test_state/am.log")"
 
+echo "1a. Concurrent syncs serialize companion installation"
+rm -f "$test_state/companion.installed" "$test_data/.companion_ver" "$test_state/install-started"
+: > "$test_state/pm.log"
+: > "$test_state/slow-install"
+run_wgksu notification sync >/dev/null &
+install_pid=$!
+tries=0
+while [ ! -f "$test_state/install-started" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 100 ] || fail "first companion install did not start"
+  sleep 0.1
+done
+run_wgksu notification sync >/dev/null
+wait "$install_pid" || fail "first companion install failed"
+rm -f "$test_state/slow-install"
+run_wgksu notification sync >/dev/null
+[ "$(grep -c '^pm install ' "$test_state/pm.log")" = 1 ] || fail "concurrent or repeated sync installed companion more than once"
+
+echo "1a.1. User-0 removal is recovered from PackageManager even while split APK files remain"
+rm -f "$test_state/companion.installed"
+install_count_before=$(grep -c '^pm install ' "$test_state/pm.log")
+run_wgksu notification sync >/dev/null
+[ -f "$test_state/companion.installed" ] || fail "existing companion was not restored for user 0"
+grep -q '^pm install-existing --user 0 io.github.pengdingkang.wireguardksu.status$' "$test_state/pm.log" || fail "missing pm install-existing recovery"
+[ "$(grep -c '^pm install ' "$test_state/pm.log")" = "$install_count_before" ] || fail "per-user recovery unnecessarily reinstalled the APK"
+
 echo "1b. Companion updates with the same APK length are detected by content"
-install_count=$(grep -c '^pm install' "$test_state/pm.log")
+install_count=$(grep -c '^pm install ' "$test_state/pm.log")
 apk_size=$(wc -c < "$test_module/companion/wgksu-status.apk")
 printf 'Q' | dd of="$test_module/companion/wgksu-status.apk" bs=1 count=1 conv=notrunc 2>/dev/null
 [ "$(wc -c < "$test_module/companion/wgksu-status.apk")" = "$apk_size" ] || fail "APK fixture length changed"
 run_wgksu notification sync
-[ "$(grep -c '^pm install' "$test_state/pm.log")" -gt "$install_count" ] || fail "same-length companion update was skipped"
+[ "$(grep -c '^pm install ' "$test_state/pm.log")" -gt "$install_count" ] || fail "same-length companion update was skipped"
 
 echo "1c. Same status across reboot: wait for unlock and retry dropped broadcasts until acknowledged"
 (
@@ -364,6 +493,7 @@ echo "1c. Same status across reboot: wait for unlock and retry dropped broadcast
   export PATH
   export busybox="$test_bin/busybox"
   awk '$0=="case \"$1\" in" {exit} {print}' "$test_wgksu" > "$test_tmp/notif-lib"
+  export WGKSU_SELF="$test_wgksu"
   # shellcheck disable=SC1091
   . "$test_tmp/notif-lib"
   # Keep the payload identical throughout this test; exercise actual boot
@@ -386,12 +516,23 @@ echo "1c. Same status across reboot: wait for unlock and retry dropped broadcast
   sed '1s/.*/previous-boot/' "$notif_state_file" > "$test_tmp/old-state"
   cp "$test_tmp/old-state" "$notif_state_file"
   : > "$test_state/am.log"
-  ce=false
-  sync_status_notification "" changed
+  # shellcheck disable=SC2317,SC2329
+  cmd() { echo RUNNING_UNLOCKING; }
+  for ce in false:10 0:20 false:40 false:60 false:60 unknown:60; do
+    expected_ce_wait=${ce#*:}
+    ce=${ce%:*}
+    notif_retry_seconds=0
+    notif_delivered=1
+    sync_status_notification "" changed
+    [ "$notif_retry_seconds:$notif_delivered" = "$expected_ce_wait:0" ] || fail "unexpected locked CE retry"
+    [ "${notif_skip:-0}:${notif_backoff:-0}" = 0:0 ] || fail "locked CE consumed a delivery retry"
+  done
   [ ! -s "$test_state/am.log" ] || fail "UPDATE sent before unlock"
   ce=true
   : > "$test_state/no-ack"
-  turn=0
+  sync_status_notification "" changed
+  [ "$(wc -l < "$test_state/am.log")" = 1 ] || fail "first unlocked tick did not broadcast"
+  turn=1
   while [ "$(wc -l < "$test_state/am.log")" -lt 7 ]; do
     turn=$((turn+1)); [ "$turn" -lt 100 ] || fail "gave up retrying unchanged state"
     sync_status_notification "" changed
@@ -407,6 +548,82 @@ echo "1c. Same status across reboot: wait for unlock and retry dropped broadcast
   sync_status_notification "" changed
   [ "$(wc -l < "$test_state/am.log")" = 8 ] || fail "duplicate replay after ACK"
 )
+
+echo "1c.1. A live worker retries a staged update despite an old ACK, without downgrading"
+(
+  export WGKSU_TEST_STATE="$test_state" WGKSU_NO_DAEMON=1 WGKSU_NOTIF_DIR="$test_notif_dir"
+  export WGKSU_SELF="$test_wgksu" busybox="$test_bin/busybox"
+  PATH="$test_bin:$PATH"
+  export PATH
+  # shellcheck disable=SC1091
+  . "$test_tmp/notif-lib"
+  # shellcheck disable=SC2317,SC2329
+  getprop() { [ "$1" != sys.user.0.ce_available ] || echo true; }
+  sync_status_notification "" initial
+  [ -s "$notif_state_file" ] || fail "missing old notification ACK"
+  pending="$test_data/.companion_pending.apk"
+  active="$test_module/companion/wgksu-status.apk"
+  printf 'new module payload\n' > "$pending"
+  new_stamp=$(companion_apk_stamp "$pending")
+  : > "$test_state/pm.log"
+  : > "$test_state/pm-unavailable"
+  notif_companion_ready=0
+  notif_delivered=0
+  sync_status_notification "" changed
+  [ "$notif_companion_ready:$notif_delivered" = 0:0 ] || fail "old ACK masked the staged upgrade"
+  # shellcheck disable=SC2154 # Set by the sourced wgksu library.
+  [ -s "$notif_install_retry_file" ] || fail "failed install was not scheduled for retry"
+  rm -f "$test_state/pm-unavailable"
+  sync_status_notification "" changed
+  [ "$notif_companion_ready" = 0 ] || fail "ignored install retry deadline"
+  printf '%s 0\n' "$new_stamp" > "$notif_install_retry_file"
+  retries=0
+  while [ "$notif_companion_ready" != 1 ]; do
+    retries=$((retries + 1)); [ "$retries" -le 10 ] || fail "same worker never retried installation"
+    sync_status_notification "" changed
+  done
+  [ "$(cat "$test_data/.companion_ver")" = "$new_stamp" ] || fail "worker installed the wrong APK"
+  [ -f "$pending" ] || fail "pending APK discarded before activation"
+  [ ! -e "$notif_install_retry_file" ] || fail "successful retry retained deadline"
+  run_wgksu notification sync
+  if grep '^pm install ' "$test_state/pm.log" | grep -vF "$pending"; then
+    fail "worker selected the old active APK before activation"
+  fi
+  cp "$pending" "$active"
+  run_wgksu notification sync
+  [ ! -e "$pending" ] || fail "pending APK retained after activation"
+  [ "$(grep -c '^pm install ' "$test_state/pm.log")" = 3 ] || fail "unexpected extra installs"
+)
+
+echo "1d. A stale pre-rename APK in the data directory is removed, never reinstalled"
+rm -f "$test_state/companion.installed" "$test_data/.companion_ver"
+printf 'legacy companion APK fixture\n' > "$test_data/wgksu-status.apk"
+: > "$test_state/pm.log"
+run_wgksu notification sync >/dev/null
+[ ! -e "$test_data/wgksu-status.apk" ] || fail "stale data-dir companion APK was kept"
+[ ! -f "$test_state/legacy-companion.installed" ] || fail "stale APK reinstalled the legacy companion"
+[ -f "$test_state/companion.installed" ] || fail "module companion APK was not installed"
+grep -q "^pm install -r -g $test_module/companion/wgksu-status.apk\$" "$test_state/pm.log" ||
+  fail "companion was not installed from the module payload: $(cat "$test_state/pm.log")"
+run_wgksu notification sync >/dev/null
+[ "$(grep -c '^pm install ' "$test_state/pm.log")" = 1 ] || fail "repeated sync reinstalled the companion"
+
+echo "1e. An APK without the receiver package is throttled and never recorded as installed"
+cp "$test_module/companion/wgksu-status.apk" "$test_tmp/module-apk.bak"
+printf 'legacy companion APK fixture\n' > "$test_module/companion/wgksu-status.apk"
+rm -f "$test_state/companion.installed" "$test_state/companion.apk-present" "$test_data/.companion_ver"
+: > "$test_state/pm.log"
+run_wgksu notification sync >/dev/null
+[ ! -f "$test_data/.companion_ver" ] || fail "wrong-package APK was recorded as installed"
+[ -f "$test_data/.companion_install_retry" ] || fail "wrong-package APK install was not throttled"
+run_wgksu notification sync >/dev/null
+[ "$(grep -c '^pm install ' "$test_state/pm.log")" = 1 ] || fail "wrong-package APK was reinstalled before the retry delay"
+# A module update changes the APK hash and must bypass the throttle at once.
+cp "$test_tmp/module-apk.bak" "$test_module/companion/wgksu-status.apk"
+run_wgksu notification sync >/dev/null
+[ -f "$test_state/companion.installed" ] || fail "companion did not recover after the APK changed"
+[ ! -f "$test_state/legacy-companion.installed" ] || fail "legacy companion remained after recovery"
+[ ! -f "$test_data/.companion_install_retry" ] || fail "successful install left the retry throttle behind"
 
 echo "2. Notification one-tap STOP stops wg0 and updates notification to stopped"
 : > "$test_state/am.log"
@@ -499,51 +716,60 @@ if grep -q -- '--es toast .*无法打开控制面板' "$test_state/am.log"; then
   fail "successful custom manager launch was reported as failed"
 fi
 
-echo "5. Status polling refreshes handoffs while the tunnel lock is held, and refreshes stopped/offline state"
+echo "5. The supervisor follows handoffs and backs off when no tunnel is running"
 rm -f "$test_data/autotunnel.wg0" "$test_data/manual_pause.wg0"
+printf 'wifi\n' > "$test_state/transport"
 run_wgksu start wg0 >/dev/null
 tail -n 1 "$test_state/am.log" | grep -q -- '--es state running.*--es net Wi-Fi' ||
   fail "expected Wi-Fi notification before handoff"
 
-# Advance only the status poller's three-second cadence. Keep the real CLI,
-# network detection and broadcasts, and hold the tunnel transaction lock so
-# accidental dependencies on route repair/DNS would time out this test.
-status_watch_runner="$test_tmp/test-status-watch"
-cat > "$status_watch_runner" <<'EOF'
-status_watch_tick=0
+# Advance only the supervisor's sleeps. Keep the real CLI, route repair,
+# network detection and broadcasts.
+supervisor_runner="$test_tmp/test-supervisor"
+cat > "$supervisor_runner" <<'EOF'
+sup_tick=0
+sup_fake_now=1000
+date() { echo "$sup_fake_now"; }
 # Inspect exactly what was broadcast on this tick before clearing its log.
 expect_update() {
   if [ "$1" = unchanged ]; then
-    [ ! -s "$WGKSU_TEST_STATE/am.log" ] && return 0
-  elif [ "$(wc -l < "$WGKSU_TEST_STATE/am.log")" -eq 1 ] &&
+    ! grep -q '\.UPDATE ' "$WGKSU_TEST_STATE/am.log" && return 0
+  elif [ "$(grep -c '\.UPDATE ' "$WGKSU_TEST_STATE/am.log")" -eq 1 ] &&
       grep -q -- "\.UPDATE .*--es state $1 .*--es net $2" "$WGKSU_TEST_STATE/am.log"; then
     : > "$WGKSU_TEST_STATE/am.log"
     return 0
   fi
-  echo "FAIL: status poll $status_watch_tick expected $*; got: $(cat "$WGKSU_TEST_STATE/am.log")" >&2
+  echo "FAIL: supervisor tick $sup_tick expected $*; got: $(cat "$WGKSU_TEST_STATE/am.log")" >&2
   exit 1
 }
 sleep() {
-  [ "$1" = 3 ] || { command sleep "$@"; return; }
-  status_watch_tick=$((status_watch_tick + 1))
-  case "$status_watch_tick" in
+  case "$1" in
+    10|30|60|300) ;;
+    *) command sleep "$@"; return ;;
+  esac
+  sup_tick=$((sup_tick + 1))
+  printf '%s\n' "$1" >> "$WGKSU_TEST_STATE/sleeps.log"
+  sup_fake_now=$((sup_fake_now + $1))
+  case "$sup_tick" in
     1)
-      : > "$WGKSU_TEST_STATE/am.log"
+      # The initial tick only replays the already-delivered running state.
+      expect_update unchanged
       printf 'mobile\n' > "$WGKSU_TEST_STATE/transport"
       ;;
     2)
       expect_update running 移动数据
       : > "$WGKSU_TEST_STATE/dumpsys.log"
       ;;
-    3)
+    3|4)
       expect_update unchanged
-      [ ! -s "$WGKSU_TEST_STATE/dumpsys.log" ] || { echo 'unchanged tick re-queried ConnectivityService' >&2; exit 1; }
-      sh "$WGKSU_SELF" notification sync
-      expect_update running 移动数据
-      ;;
-    4)
-      expect_update unchanged
-      rm -f "$WGKSU_TEST_STATE/ifaces/wg0.up" "$WGKSU_TEST_STATE/ifaces/wg0.exists"
+      if [ "$sup_tick" = 3 ]; then
+        [ ! -s "$WGKSU_TEST_STATE/dumpsys.log" ] || { echo 'FAIL: unchanged tick re-queried ConnectivityService' >&2; exit 1; }
+        grep -v '198.51.100.10' "$WGKSU_TEST_STATE/routes4.main" > "$WGKSU_TEST_STATE/routes4.tmp" || true
+        mv "$WGKSU_TEST_STATE/routes4.tmp" "$WGKSU_TEST_STATE/routes4.main"
+      else
+        grep -q '198.51.100.10' "$WGKSU_TEST_STATE/routes4.main" || { echo 'FAIL: endpoint route was not repaired immediately' >&2; exit 1; }
+        rm -f "$WGKSU_TEST_STATE/ifaces/wg0.up" "$WGKSU_TEST_STATE/ifaces/wg0.exists"
+      fi
       ;;
     5)
       expect_update stopped 移动数据
@@ -554,44 +780,263 @@ sleep() {
       printf 'none\n' > "$WGKSU_TEST_STATE/transport"
       : > "$WGKSU_TEST_STATE/dumpsys.log"
       ;;
-    7|8)
-      expect_update unchanged
-      [ ! -s "$WGKSU_TEST_STATE/dumpsys.log" ] || { echo 'stable netd signature caused early full sampling' >&2; exit 1; }
-      ;;
-    9)
+    9|10)
       # netd can retain the old Wi-Fi rule and route during a disconnect.
-      # The bounded full sample must clear it even without a kernel event.
-      expect_update stopped ' --es blocked'
-      ;;
-    10)
+      # Nothing changed in the kernel: stay quiet until the slow sample.
       expect_update unchanged
-      : > "$WGKSU_TEST_STATE/status-watch-complete"
+      [ ! -s "$WGKSU_TEST_STATE/dumpsys.log" ] || { echo 'FAIL: stable idle signature caused early sampling' >&2; exit 1; }
+      ;;
+    7)
+      # With no tunnel/Auto-Tunnel, a five-minute status label refresh needs
+      # only one wakeup per 300 seconds, not five one-minute polls.
+      expect_update stopped ''
+      : > "$WGKSU_TEST_STATE/dumpsys.log"
+      ;;
+    8)
+      expect_update unchanged
+      [ -s "$WGKSU_TEST_STATE/dumpsys.log" ] || { echo 'FAIL: slow label refresh did not sample network state' >&2; exit 1; }
+      : > "$WGKSU_TEST_STATE/supervisor-complete"
       exit 0
       ;;
   esac
 }
 EOF
-cat "$test_wgksu" >> "$status_watch_runner"
-exec 8>>"$test_data/tunnel-state.lock.fd"
-flock -n 8 || fail "failed to hold tunnel transaction lock"
+awk '$0 == "case \"$1\" in" { print "supervisor_wait() { sleep \"$1\"; }" } { print }' "$test_wgksu" >> "$supervisor_runner"
+# Keep this virtual-time test's stateful fake sleep in the supervisor shell.
+# Signal-interrupted sleep behavior is covered by test_reviewer_regressions.sh.
+: > "$test_state/sleeps.log"
+: > "$test_state/am.log"
 PATH="$test_bin:$PATH" \
   WGKSU_SELF="$test_wgksu" \
   WGKSU_NO_DAEMON=1 \
   WGKSU_NOTIF_DIR="$test_notif_dir" \
   WGKSU_TEST_STATE="$test_state" \
-  timeout 15 sh "$status_watch_runner" notif-status-watch "$$" ||
-  fail "status polling failed or waited for the tunnel transaction lock"
-[ -f "$test_state/status-watch-complete" ] || fail "status watcher did not complete its polling checks"
-flock -u 8
-exec 8>&-
+  timeout 60 "$test_shell" "$supervisor_runner" auto-tunnel-watch ||
+  fail "supervisor did not follow notification state"
+[ -f "$test_state/supervisor-complete" ] || fail "supervisor did not complete its checks"
+[ "$(sed -n 1p "$test_state/sleeps.log")" = 10 ] || fail "running tunnel was not supervised every 10s"
+[ "$(tail -n 1 "$test_state/sleeps.log")" = 300 ] ||
+  fail "notification-only supervisor did not back off to 300s: $(cat "$test_state/sleeps.log")"
+[ ! -e "$test_data/autotunnel.pid" ] || fail "supervisor left its PID file behind"
 
-echo "6. The real notification daemon refreshes while inotify is blocked, then stops polling on disable"
+echo "5.1. Failed status delivery backs off complete sync work and reuses locale"
+awk '$0=="case \"$1\" in" {exit} {print}' "$test_wgksu" > "$test_tmp/notif-lib"
+cat > "$test_tmp/test-notification-backoff" <<'EOF'
+export PATH="$WGKSU_TEST_BIN:$PATH"
+export WGKSU_SELF="$WGKSU_TEST_WGKSU" WGKSU_TEST_STATE="$WGKSU_TEST_STATE"
+export WGKSU_NO_DAEMON=1 WGKSU_NOTIF_DIR="$WGKSU_TEST_NOTIF_DIR"
+export busybox="$WGKSU_TEST_BIN/busybox"
+. "$WGKSU_TEST_LIB"
+supervisor_wait() { sleep "$1"; }
+backoff_calls=0
+locale_loads=0
+backoff_tick=0
+backoff_fake_now=1000
+date() { echo "$backoff_fake_now"; }
+supervisor_has_work() { sup_running=0; sup_autotunnel=1; sup_notif=1; return 0; }
+notif_ensure_daemon() { :; }
+auto_tunnel_apply_detected() { at_apply_changed=0; return 0; }
+get_underlay_signature() { echo stable; }
+endpoint_routes_missing() { return 1; }
+detect_network_state() { net_transport=wifi; net_wifi_ssid=Coffee; net_sim_slot=unknown; }
+load_status_strings() { [ "${status_locale_loaded:-0}" = 1 ] && return; locale_loads=$((locale_loads + 1)); status_locale=zh; status_locale_loaded=1; }
+sync_status_notification() {
+  backoff_calls=$((backoff_calls + 1))
+  notif_delivered=0
+  notif_retry_seconds=0
+  load_status_strings
+}
+sleep() {
+  backoff_tick=$((backoff_tick + 1))
+  backoff_fake_now=$((backoff_fake_now + ${1:-0}))
+  case "$backoff_tick:$backoff_calls" in
+    1:1|2:2|3:2|4:3|5:3|6:3|7:3|8:4) ;;
+    *) echo "FAIL: unexpected retry schedule tick=$backoff_tick syncs=$backoff_calls" >&2; exit 1 ;;
+  esac
+  if [ "$backoff_tick" = 8 ]; then
+    [ "$locale_loads" = 1 ] || { echo "FAIL: locale reloaded without a label refresh" >&2; exit 1; }
+    exit 0
+  fi
+}
+auto_tunnel_watch
+EOF
+WGKSU_TEST_BIN="$test_bin" WGKSU_TEST_WGKSU="$test_wgksu"   WGKSU_TEST_LIB="$test_tmp/notif-lib" WGKSU_TEST_STATE="$test_state"   WGKSU_TEST_NOTIF_DIR="$test_notif_dir" timeout 10 "$test_shell" "$test_tmp/test-notification-backoff" ||
+  fail "notification retry backoff or locale cache was incorrect"
+
+echo "5a. The supervisor exits when nothing is running or enabled"
+run_wgksu notification disable >/dev/null
+PATH="$test_bin:$PATH" \
+  WGKSU_SELF="$test_wgksu" \
+  WGKSU_NO_DAEMON=1 \
+  WGKSU_NOTIF_DIR="$test_notif_dir" \
+  WGKSU_TEST_STATE="$test_state" \
+  timeout 10 "$test_shell" "$test_wgksu" auto-tunnel-watch || fail "idle supervisor kept running"
+[ ! -e "$test_data/autotunnel.pid" ] || fail "idle supervisor left its PID file behind"
+printf 'NOTIFICATION_ENABLED=1\n' > "$test_data/notification"
+
+echo "5b. A revoked notification permission is re-granted and the status re-sent"
+rm -f "$test_data/.notification_state" "$test_data/.notification_blocked" "$test_data/.notification_blocked_retry"
+rm -f "$test_state/permission-user-set"
+: > "$test_state/am.log"
+: > "$test_state/pm.log"
+: > "$test_state/appops.log"
+: > "$test_state/blocked"
+run_wgksu notification sync >/dev/null
+[ "$(grep -c '\.UPDATE ' "$test_state/am.log")" = 2 ] || fail "blocked status was not retried once after granting"
+grep -q 'pm grant io.github.pengdingkang.wireguardksu.status android.permission.POST_NOTIFICATIONS' "$test_state/pm.log" ||
+  fail "revoked POST_NOTIFICATIONS was not granted again"
+grep -q 'appops set io.github.pengdingkang.wireguardksu.status POST_NOTIFICATION allow' "$test_state/appops.log" ||
+  fail "notification app-op was not restored"
+[ ! -f "$test_data/.notification_blocked" ] || fail "repaired permission was still recorded as blocked"
+
+awk '$0=="case \"$1\" in" {exit} {print}' "$test_wgksu" > "$test_tmp/notif-lib"
+
+echo "5c. A user-blocked channel is logged once and not re-sent every tick"
+: > "$test_state/permission-user-set"
+: > "$test_state/blocked-by-user"
+: > "$test_state/pm.log"
+rm -f "$test_data/.notification_state"
+: > "$test_state/am.log"
+: > "$test_data/error.log"
+run_wgksu notification sync >/dev/null
+run_wgksu notification sync >/dev/null
+[ -f "$test_data/.notification_blocked" ] || fail "user-blocked notifications were not recorded"
+[ ! -f "$test_data/.notification_state" ] || fail "user-blocked snapshot was cached as delivered"
+[ "$(grep -c '^pm grant io.github.pengdingkang.wireguardksu.status android.permission.POST_NOTIFICATIONS' "$test_state/pm.log")" = 0 ] || fail "manual notification block was overridden with pm grant"
+[ "$(grep -c 'blocking the status notification' "$test_data/error.log")" = 1 ] || fail "blocked notification was not logged exactly once"
+before=$(grep -c '\.UPDATE ' "$test_state/am.log")
+(
+  export WGKSU_TEST_STATE="$test_state" WGKSU_NO_DAEMON=1 WGKSU_NOTIF_DIR="$test_notif_dir"
+  PATH="$test_bin:$PATH"; export PATH
+  export busybox="$test_bin/busybox"
+  export WGKSU_SELF="$test_wgksu"
+  # shellcheck disable=SC1091
+  . "$test_tmp/notif-lib"
+  # shellcheck disable=SC2317,SC2329
+  getprop() { [ "$1" != sys.user.0.ce_available ] || echo true; }
+  sync_status_notification "" changed
+)
+[ "$(grep -c '\.UPDATE ' "$test_state/am.log")" = "$before" ] || fail "unchanged blocked status was re-sent"
+rm -f "$test_state/blocked" "$test_state/blocked-by-user" "$test_state/permission-user-set"
+
+grep -q ' user$' "$test_data/.notification_blocked_retry" || fail "explicit app block has a timer"
+echo "5c.0. Channel block suppresses permission repair until a changed payload or resync"
+rm -f "$test_data/.notification_blocked" "$test_data/.notification_blocked_retry"
+: > "$test_state/channel-blocked"
+: > "$test_state/permission-checks"
+: > "$test_state/appops.log"
+: > "$test_state/am.log"
+run_wgksu notification sync
+grep -q ' user$' "$test_data/.notification_blocked_retry" || fail "channel block has a timer"
+(
+  export WGKSU_TEST_STATE="$test_state" WGKSU_NO_DAEMON=1 WGKSU_NOTIF_DIR="$test_notif_dir"
+  PATH="$test_bin:$PATH"; export PATH
+  export busybox="$test_bin/busybox" WGKSU_SELF="$test_wgksu"
+  # shellcheck disable=SC1091
+  . "$test_tmp/notif-lib"
+  # shellcheck disable=SC2317,SC2329
+  date() { echo 2100000000; }
+  # shellcheck disable=SC2317,SC2329
+  getprop() { [ "$1" != sys.user.0.ce_available ] || echo true; }
+  sync_status_notification "" refresh
+  # shellcheck disable=SC2154
+  [ "$notif_suppressed" = 1 ] || fail "forced refresh did not restore blocked suppression"
+)
+[ "$(grep -c '\.UPDATE ' "$test_state/am.log")" = 2 ] || fail "30-minute refresh did not retry the blocked channel once"
+printf 'mobile\n' > "$test_state/transport"
+run_wgksu notification sync
+[ "$(grep -c '\.UPDATE ' "$test_state/am.log")" = 3 ] || fail "payload change did not retry blocked channel"
+[ ! -s "$test_state/permission-checks" ] || fail "channel block queried permission flags"
+[ ! -s "$test_state/appops.log" ] || fail "channel block invoked appops"
+if grep -q '^pm grant' "$test_state/pm.log"; then fail "channel block invoked pm grant"; fi
+rm -f "$test_state/channel-blocked"
+printf "none\n" > "$test_state/transport"
+
+echo "5c.2. Refresh recovers a missed unblock without permission changes"
+: > "$test_state/channel-blocked"
+run_wgksu notification sync
+: > "$test_state/am.log"
+: > "$test_state/pm.log"
+: > "$test_state/appops.log"
+(
+  export WGKSU_TEST_STATE="$test_state" WGKSU_NO_DAEMON=1 WGKSU_NOTIF_DIR="$test_notif_dir"
+  PATH="$test_bin:$PATH"; export PATH
+  export busybox="$test_bin/busybox" WGKSU_SELF="$test_wgksu"
+  # shellcheck disable=SC1091
+  . "$test_tmp/notif-lib"
+  # shellcheck disable=SC2317,SC2329
+  getprop() { [ "$1" != sys.user.0.ce_available ] || echo true; }
+  for result in channel-blocked blocked no-ack; do
+    : > "$test_state/$result"
+    : > "$test_state/am.log"
+    sync_status_notification "" refresh
+    sync_status_notification "" changed
+    [ "$notif_suppressed" = 1 ] || fail "refresh did not preserve user block for $result"
+    [ "$(grep -c '\.UPDATE ' "$test_state/am.log")" = 1 ] || fail "expected a single probe for $result"
+    rm -f "$test_state/$result"
+  done
+  : > "$test_state/am.log"
+  sync_status_notification "" changed
+  [ ! -s "$test_state/am.log" ] || fail "ordinary sync bypassed suppression"
+  sync_status_notification "" refresh
+  [ "$notif_delivered" = 1 ] || fail "missed unblock was not recovered"
+  [ ! -e "$test_data/.notification_blocked" ] || fail "blocked marker survived successful refresh"
+  sync_status_notification "" changed
+  [ "$(grep -c '\.UPDATE ' "$test_state/am.log")" = 1 ] || fail "recovered status was not cached"
+)
+[ ! -s "$test_state/pm.log" ] || fail "refresh invoked PackageManager"
+[ ! -s "$test_state/appops.log" ] || fail "refresh invoked appops"
+
+echo "5c.1. resync action clears blocked/cache state and immediately republishes"
+: > "$test_state/am.log"
+: > "$test_data/.notification_state"
+: > "$test_data/.notification_blocked"
+: > "$test_data/.notification_blocked_retry"
+printf 'resync\n' > "$test_notif_dir/action.req"
+run_wgksu notif-handle >/dev/null
+[ ! -e "$test_notif_dir/action.req" ] || fail "resync action request was not consumed"
+[ ! -e "$test_data/.notification_blocked" ] || fail "resync retained blocked state"
+grep -q '\.UPDATE ' "$test_state/am.log" || fail "resync did not publish a status update"
+
+echo "5d. A missing receiver invalidates the cached companion check"
+# shellcheck disable=SC2034,SC2154 # Variables belong to the sourced wgksu library.
+(
+  export WGKSU_TEST_STATE="$test_state" WGKSU_NO_DAEMON=1 WGKSU_NOTIF_DIR="$test_notif_dir"
+  PATH="$test_bin:$PATH"; export PATH
+  export busybox="$test_bin/busybox"
+  export WGKSU_SELF="$test_wgksu"
+  # shellcheck disable=SC1091
+  . "$test_tmp/notif-lib"
+  # shellcheck disable=SC2317,SC2329
+  getprop() { [ "$1" != sys.user.0.ce_available ] || echo true; }
+  rm -f "$notif_state_file"
+  sync_status_notification "" initial
+  [ "$notif_companion_ready" = 1 ] || fail "acknowledged delivery did not cache companion readiness"
+  : > "$test_state/pm.log"
+  : > "$test_state/no-ack"
+  rm -f "$notif_state_file"
+  sync_status_notification "" changed
+  [ "$notif_companion_ready" = 0 ] || fail "unacknowledged delivery kept the stale companion check"
+  rm -f "$test_state/no-ack"
+  notif_skip=0
+  sync_status_notification "" changed
+  grep -q "^pm path --user 0 $notif_pkg" "$test_state/pm.log" || fail "companion installation was not verified again"
+  [ "$notif_companion_ready" = 1 ] || fail "recovered delivery did not cache readiness"
+)
+
+echo "5e. Without inotifyd, action watcher is not launched; supervisor owns action requests"
+rm -f "$test_data/notifwatch.pid"
+timeout 5 "$test_shell" "$test_wgksu" notif-watch || fail "watcher should exit when inotifyd is unavailable"
+[ ! -e "$test_data/notifwatch.pid" ] || fail "poll-only action watcher was launched without inotifyd"
+
+echo "6. The action watcher blocks in inotify and never polls status"
 mv "$test_bin/busybox" "$test_bin/busybox-base"
 cat > "$test_bin/busybox" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
   --list) printf '%s\n' flock sh inotifyd ;;
   inotifyd)
+    printf '%s\n' "$*" > "$WGKSU_TEST_STATE/inotify.args"
     printf '%s\n' "$$" > "$WGKSU_TEST_STATE/inotify.pid"
     exec sleep 30
     ;;
@@ -604,11 +1049,11 @@ start_notification_daemon() {
   : > "$test_state/am.log"
   PATH="$test_bin:$PATH" \
     WGKSU_SELF="$test_wgksu" \
-    WGKSU_NO_DAEMON=0 \
+    WGKSU_NO_DAEMON=1 \
     WGKSU_NOTIF_DIR="$test_notif_dir" \
     WGKSU_TEST_STATE="$test_state" \
     WGKSU_TEST_LOCALE=zh-CN \
-    sh "$test_wgksu" notif-watch &
+    "$test_shell" "$test_wgksu" notif-watch &
   notif_daemon_pid=$!
   wait_tries=0
   while [ ! -f "$test_state/inotify.pid" ]; do
@@ -617,24 +1062,22 @@ start_notification_daemon() {
     sleep 0.1
   done
   notif_inotify_pid=$(cat "$test_state/inotify.pid")
+  grep -q -- "${test_notif_dir}:cnym" "$test_state/inotify.args" ||
+    fail "inotifyd did not watch atomic moved-to action requests"
   [ -p "$test_data/.notif-events.$notif_daemon_pid" ] || fail "missing notification event FIFO"
-  notif_poll_pid=$(ps -eo pid=,ppid=,args= | awk -v parent="$notif_daemon_pid" '
-    $2 == parent && /notif-status-watch/ { print $1; exit }
-  ')
-  [ -n "$notif_poll_pid" ] || fail "notification daemon did not launch an independent status worker"
+  [ -z "$(ps -eo ppid=,args= | awk -v parent="$notif_daemon_pid" '$1 == parent && /notif-status-watch/')" ] ||
+    fail "action watcher launched the removed status poller"
 }
 
 wait_for_daemon_shutdown() {
   wait_tries=0
-  while kill -0 "$notif_daemon_pid" 2>/dev/null || kill -0 "$notif_poll_pid" 2>/dev/null ||
-      kill -0 "$notif_inotify_pid" 2>/dev/null; do
+  while kill -0 "$notif_daemon_pid" 2>/dev/null || kill -0 "$notif_inotify_pid" 2>/dev/null; do
     wait_tries=$((wait_tries + 1))
-    [ "$wait_tries" -lt 50 ] || fail "notification daemon, poller or inotify remained after shutdown"
+    [ "$wait_tries" -lt 50 ] || fail "notification daemon or inotify remained after shutdown"
     sleep 0.1
   done
   [ ! -e "$test_data/.notif-events.$notif_daemon_pid" ] || fail "shutdown left notification event FIFO behind"
   [ ! -e "$test_data/notifwatch.pid" ] || fail "shutdown left notification daemon PID file behind"
-  notif_poll_pid=""
   wait "$notif_daemon_pid" 2>/dev/null || true
   notif_daemon_pid=""
 }
@@ -649,36 +1092,60 @@ wait_for_notification() {
 }
 printf 'wifi\n' > "$test_state/transport"
 start_notification_daemon
-wait_for_notification '--es state stopped.*--es net Wi-Fi'
+printf 'mobile\n' > "$test_state/transport"
+sleep 1
+[ ! -s "$test_state/am.log" ] || fail "idle action watcher queried or broadcast status: $(cat "$test_state/am.log")"
 
 echo "6a. A real daemon open-panel event isolates Android commands from its event FIFO"
 : > "$test_state/am-stdin.log"
 kill -0 "$notif_inotify_pid" 2>/dev/null || fail "inotify listener is not blocked"
 printf 'open-panel\n' > "$test_notif_dir/action.req"
-printf 'c %s action.req\n' "$test_notif_dir" > "$test_data/.notif-events.$notif_daemon_pid"
+printf 'm %s action.req\n' "$test_notif_dir" > "$test_data/.notif-events.$notif_daemon_pid"
 wait_for_notification 'am start --user 0 -n me.weishu.kernelsu/.ui.webui.WebUIActivity '
 grep -q '^/dev/null[[:space:]]start --user 0 -n me.weishu.kernelsu/.ui.webui.WebUIActivity ' "$test_state/am-stdin.log" ||
   fail "daemon panel launch inherited its event FIFO instead of /dev/null: $(cat "$test_state/am-stdin.log")"
 [ ! -f "$test_notif_dir/action.req" ] || fail "daemon did not consume the panel action"
 kill -0 "$notif_inotify_pid" 2>/dev/null || fail "daemon panel action interrupted inotify"
 
-: > "$test_state/am.log"
-printf 'mobile\n' > "$test_state/transport"
-wait_for_notification '--es state stopped.*--es net 移动数据'
+echo "6b. A second watcher refuses to run while the first is alive"
+PATH="$test_bin:$PATH" WGKSU_SELF="$test_wgksu" WGKSU_NO_DAEMON=1 \
+  WGKSU_NOTIF_DIR="$test_notif_dir" WGKSU_TEST_STATE="$test_state" \
+  timeout 5 "$test_shell" "$test_wgksu" notif-watch || fail "duplicate action watcher did not exit"
+[ "$(cat "$test_data/notifwatch.pid")" = "$notif_daemon_pid" ] || fail "duplicate watcher replaced the owner PID file"
 
 run_wgksu notification disable
 [ "$(run_wgksu notification status)" = "0" ] || fail "notification status should be 0"
 grep -q 'io.github.pengdingkang.wireguardksu.status.CANCEL' "$test_state/am.log" || fail "disabling notification did not broadcast CANCEL"
-: > "$test_state/am.log"
-printf 'wifi\n' > "$test_state/transport"
 wait_for_daemon_shutdown
-[ ! -s "$test_state/am.log" ] || fail "disabled status worker sent another notification"
 
-echo "7. SIGTERM also reaps both notification workers and removes the FIFO"
+echo "7. SIGTERM also reaps inotifyd and removes the FIFO"
 printf 'NOTIFICATION_ENABLED=1\n' > "$test_data/notification"
 start_notification_daemon
-wait_for_notification '--es state stopped.*--es net Wi-Fi'
 kill -TERM "$notif_daemon_pid"
 wait_for_daemon_shutdown
+
+echo "7a. A stale PID file from a killed watcher does not block a new one"
+printf '999999\n' > "$test_data/notifwatch.pid"
+start_notification_daemon
+[ "$(cat "$test_data/notifwatch.pid")" = "$notif_daemon_pid" ] || fail "stale PID file was not replaced"
+kill -TERM "$notif_daemon_pid"
+wait_for_daemon_shutdown
+
+echo "7b. A daemon that loses pidfile ownership does not reclaim a live owner's file"
+(
+  export WGKSU_TEST_STATE="$test_state" WGKSU_NO_DAEMON=1 WGKSU_NOTIF_DIR="$test_notif_dir"
+  PATH="$test_bin:$PATH"; export PATH
+  export busybox="$test_bin/busybox" WGKSU_SELF="$test_wgksu"
+  # shellcheck disable=SC1091
+  . "$test_tmp/notif-lib"
+  owner_file="$test_data/owner-check.pid"
+  printf '424242\n' > "$owner_file"
+  # shellcheck disable=SC2317,SC2329
+  daemon_pid_alive() { return 0; }
+  if daemon_keep_pidfile "$owner_file" auto-tunnel-watch; then
+    fail "daemon continued after another live process claimed its pidfile"
+  fi
+  [ "$(cat "$owner_file")" = 424242 ] || fail "lost daemon overwrote the live owner's pidfile"
+)
 
 echo "all native status notification tests passed"
