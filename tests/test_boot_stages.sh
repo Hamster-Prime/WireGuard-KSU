@@ -37,7 +37,12 @@ export WGKSU_TEST_BOOT="$tmp"
 export WGKSU_TEST_ALLOW_DIRECT_FLOCK=1
 cp "$repo_dir/tests/helpers/busybox" "$tmp/bin/"
 cp "$repo_dir/service.sh" "$tmp/module/"
-sed "s|^wg_data=.*|wg_data=\"$data\"|" "$boot_source" > "$tmp/module/boot-completed.sh"
+# Some BusyBox builds always prefer their applets to PATH, so bind the fakes
+# by absolute path instead of relying on lookup order.
+sed -e "s|^wg_data=.*|wg_data=\"$data\"|" \
+    -e "s|/system/bin/ip|$tmp/bin/ip|g" \
+    -e "s|busybox=\"busybox\"|busybox=\"$tmp/bin/busybox\"|" \
+    "$boot_source" > "$tmp/module/boot-completed.sh"
 
 cat > "$tmp/bin/getprop" <<'EOF'
 #!/bin/sh
@@ -112,8 +117,12 @@ touch "$data/wg1.conf" "$data/.notification_state"
 # in this test harness for the coordinator that the real entry backgrounds.
 run_stage() (
   cd /
+  # Functions take precedence over applets in every BusyBox build.
   # shellcheck disable=SC2016 # $0 is the stage path in the child shell.
-  PATH="$tmp/bin:$PATH" ASH_STANDALONE=1 timeout 15 "$test_shell" -c '. "$0"; wait' "$tmp/module/$1"
+  PATH="$tmp/bin:$PATH" ASH_STANDALONE=1 timeout 15 "$test_shell" -c '
+    sleep() { "$WGKSU_TEST_BOOT/bin/sleep" "$@"; }
+    pidof() { "$WGKSU_TEST_BOOT/bin/pidof" "$@"; }
+    . "$0"; wait' "$tmp/module/$1"
 )
 
 expect_count() {

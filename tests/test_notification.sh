@@ -354,6 +354,7 @@ cp "$test_bin/ip" "$test_tmp/system/ip"
 sed -e "s|^wg_data=.*|wg_data=\"$test_data\"|" \
     -e "s|^wg_module=.*|wg_module=\"$test_module\"|" \
     -e "s|/system/bin/ip|$test_tmp/system/ip|g" \
+    -e "s|busybox=\"busybox\"|busybox=\"$test_bin/busybox\"|" \
     "$repo_dir/wgksu" > "$test_wgksu"
 chmod 755 "$test_wgksu"
 
