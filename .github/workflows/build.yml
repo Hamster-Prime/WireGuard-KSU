@@ -19,6 +19,9 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default also installs `tools`, which Google has removed.
+          packages: platform-tools
 
       - name: Install Android build packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
