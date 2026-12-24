@@ -43,7 +43,7 @@ resolve_host() {
   echo query >> "$work/events"
   echo 192.0.2.2
 }
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 ip() {
   case "$*" in
     '-4 route show table main 192.0.2.2/32') : ;;
