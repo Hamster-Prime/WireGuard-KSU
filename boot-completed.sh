@@ -281,6 +281,10 @@ start_iface_when_ready() {
     if "$WGKSU" start "$iface" >> "$log_file" 2>&1; then
       "$WGKSU" status >/dev/null 2>&1
       return 0
+    elif [ "$?" = 3 ]; then
+      # wgksu already logged a localized warning on stderr. The tunnel is
+      # running and the supervisor will retry routes when the network settles.
+      return 0
     fi
 
     start_attempts=$((start_attempts + 1))

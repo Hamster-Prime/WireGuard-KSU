@@ -168,6 +168,22 @@ start_iface_when_ready "$test_tmp/wg1.conf" wg1 ||
 grep -q "start failed; retrying" "$log_file" ||
   fail "boot retry was not logged"
 
+echo "Partial route repair leaves the tunnel running without boot retries"
+rm -f "$count_file" "$log_file"
+WGKSU_TEST_START_RC=3 start_iface_when_ready "$test_tmp/wg1.conf" wg1 ||
+  fail "treated an incomplete repair as a stopped tunnel"
+[ "$(cat "$count_file")" = 1 ] || fail "boot retried a partial repair"
+[ "$(cat "$log_file")" = 'live tunnel, deferred route repair' ] || fail "expected exactly one warning"
+
+echo "Ordinary failure still uses all three startup attempts"
+rm -f "$count_file" "$log_file"
+if WGKSU_TEST_START_RC=1 start_iface_when_ready "$test_tmp/wg1.conf" wg1; then
+  fail "boot ignored ordinary start failures"
+fi
+[ "$(cat "$count_file")" = 3 ] || fail "ordinary failure changed the retry budget"
+[ "$(grep -c 'start failed; retrying' "$log_file")" = 2 ] || fail "wrong number of retries"
+grep -q 'failed to start after 3 attempts' "$log_file" || fail "missing final start failure"
+
 echo "late network readiness preserves the startup retry budget"
 rm -f "$count_file" "$log_file"
 network_checks=0

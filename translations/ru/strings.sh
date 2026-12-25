@@ -16,6 +16,7 @@ msg_error_endpoint_routes="ОШИБКА: не удалось настроить 
 msg_error_wg_setconf="ОШИБКА: команда wg setconf завершилась с ошибкой для "
 msg_error_autotunnel_blocked="Запуск отклонён: текущая сеть запрещена правилом авто-туннеля"
 msg_iface_already_up=" уже запущен"
+msg_route_repair_incomplete="Туннель продолжает работать, но часть маршрутов не восстановлена. Подробности в журнале."
 msg_iface_up=" запущен"
 msg_iface_down=" остановлен"
 msg_iface_not_up=" не запущен"

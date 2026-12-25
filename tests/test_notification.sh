@@ -420,6 +420,15 @@ EOF
   ! grep -q 'failed at AllowedIPs' "$test_data/error.log" || fail "false AllowedIPs rollback"
   [ "$(cat "$WGKSU_TEST_TUNNEL_ENV")" = unset ] || fail "busybox sh inherited ASH_STANDALONE"
 
+  echo "Notification START reports an incomplete repair without stopping a live tunnel"
+  cp "$test_state/routes6.1017" "$test_state/routes6.main"
+  : > "$test_state/am.log"
+  printf 'start\n' > "$test_notif_dir/action.req"
+  run_wgksu notif-handle
+  [ -f "$test_state/ifaces/wg0.up" ] || fail "repair failure stopped a running link"
+  grep -q -- '--es state running.*--es toast 隧道仍在运行，部分路由未恢复' "$test_state/am.log" ||
+    fail "notification omitted live state or repair diagnostic: $(cat "$test_state/am.log")"
+
   echo "Notification START rolls back on a real IPv6 main-table conflict"
   run_wgksu stop wg0 >/dev/null
   [ ! -e "$test_state/ifaces/wg0.exists" ] || fail "failed to reset wg0"

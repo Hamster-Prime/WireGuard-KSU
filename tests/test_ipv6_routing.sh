@@ -36,6 +36,7 @@ state="$WGKSU_TEST_STATE"
 cmd="${1:-}"
 shift || true
 case "$cmd" in
+  set) printf 'wg set %s\n' "$*" >> "$WGKSU_TEST_IP_LOG" ;;
   setconf)
     iface="$1"
     conf="$2"
@@ -344,6 +345,64 @@ grep -q '^::/0 dev wg0 metric 50' "$test_state/routes6.main" || fail "missing IP
 [ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "expected exactly 1 IPv6 pref 1 rule"
 grep -Fxq 'DNS_SERVERS=1.1.1.1,2606:4700:4700::1111' "$test_data/dns.active" || fail "missing dual-stack tunnel DNS"
 
+echo "1a. Both soft-reboot paths recover a live link after netd flushes routes and policy"
+# The second flush models netd resetting the same tables after boot startup.
+for action in start repair-routes; do
+  for family in 4 6; do
+    : > "$test_state/routes$family.main"
+    : > "$test_state/rules$family"
+    : > "$test_state/ifaces/wg0.addr$family"
+  done
+  : > "$ip_log"
+  run_wgksu "$action" wg0 >/dev/null || fail "$action failed on an existing link"
+  grep -Fxq '0.0.0.0/0 dev wg0' "$test_state/routes4.main" || fail "$action lost the IPv4 default"
+  grep -Fxq '::/0 dev wg0 metric 50' "$test_state/routes6.main" || fail "$action lost the IPv6 default"
+  grep -Fq '2001:db8::1/128 via fe80::1 dev wlan0' "$test_state/routes6.main" || fail "$action lost the endpoint"
+  for family in 4 6; do
+    [ "$(wc -l < "$test_state/rules$family")" -eq 1 ] || fail "$action lost IPv$family policy"
+  done
+  awk '
+    / addr replace / { addr=NR }
+    / route replace 2001:db8::1\/128 / { pin=NR }
+    / route add (0.0.0.0|::)\/0 / { if (!first) first=NR; last=NR }
+    / rule add / && !rule { rule=NR }
+    END { exit !(addr && addr < pin && pin < first && last < rule) }
+  ' "$ip_log" || fail "$action must restore addresses, endpoint, AllowedIPs and policy in order"
+  if grep -Eq 'ip link (add|del)|ip link set wg0 (up|down)' "$ip_log"; then fail "$action restarted wg0"; fi
+done
+
+assert_quiet_repair() {
+  : > "$ip_log"
+  cp "$test_data/error.log" "$test_tmp/before-repair"
+  run_wgksu repair-routes wg0 >/dev/null || fail "healthy repair failed"
+  if grep -Eq ' (route|rule) (add|replace|del) |^wg set ' "$ip_log"; then fail "healthy repair rewrote routes, policy or peer endpoints"; fi
+  cmp -s "$test_data/error.log" "$test_tmp/before-repair" || fail "healthy repair was noisy"
+}
+
+echo "1b. A late physical default does not duplicate a live WG default"
+printf 'default via 192.168.1.1 dev wlan0 metric 500\n' >> "$test_state/routes4.main"
+assert_quiet_repair
+sed -i '/^default via /d' "$test_state/routes4.main"
+
+echo "1c. No route may capture an endpoint that could not be pinned"
+cat >> "$test_state/ifaces/wg0.wgconf" <<'EOF'
+[Peer]
+PublicKey = pubSplit
+AllowedIPs = 2001:db8::/32, fd11::/64
+EOF
+: > "$test_state/routes4.main"
+: > "$test_state/routes6.main"
+printf '%s\n' '-6 route replace 2001:db8::1/128' > "$test_state/reject-ip-prefix"
+if run_wgksu repair-routes wg0 >/dev/null; then fail "ignored failed endpoint pin"; fi
+if grep -Fxq '::/0 dev wg0 metric 50' "$test_state/routes6.main"; then fail "unprotected IPv6 full tunnel after failed pin"; fi
+if grep -Fq '2001:db8::/32 dev wg0' "$test_state/routes6.main"; then fail "unsafe subnet covers an unpinned endpoint"; fi
+grep -Fxq 'fd11::/64 dev wg0 metric 50' "$test_state/routes6.main" || fail "pin failure blocked an unrelated subnet"
+grep -Fxq '6 2001:db8::1' "$test_data/endpoint-routes.wg0" || fail "discarded the endpoint journal"
+rm "$test_state/reject-ip-prefix"
+run_wgksu repair-routes wg0 >/dev/null
+grep -Fxq '::/0 dev wg0 metric 50' "$test_state/routes6.main" || fail "no recovery after pin retry"
+grep -Fxq '2001:db8::/32 dev wg0 metric 50' "$test_state/routes6.main" || fail "no subnet recovery after pin retry"
+
 echo "2. Multi-interface startup stays idempotent and stopping second interface keeps wg0 rules"
 cat > "$test_data/wg1.conf" <<'EOF'
 [Interface]
@@ -354,7 +413,7 @@ MTU = 1000
 [Peer]
 PublicKey = pub1
 Endpoint = 198.51.100.10:51820
-AllowedIPs = 10.10.0.0/24
+AllowedIPs = 10.10.0.0/24, 10.20.0.0/24
 EOF
 
 run_wgksu start wg1 >/dev/null
@@ -364,6 +423,60 @@ run_wgksu start wg1 >/dev/null
 grep -q '^198.51.100.10/32 via 192.168.1.1 dev wlan0' "$test_state/routes4.main" || fail "IPv4 endpoint /32 was not pinned in main table"
 grep -q '^10.10.0.0/24 dev wg1 proto kernel scope link src 10.10.0.2' "$test_state/routes4.main" || fail "connected kernel subnet route was clobbered"
 
+echo "2a. A conflicting prefix does not block other prefixes, peers or interfaces"
+# Change the live peers only. Repair must follow wg show, not unsaved or stale files.
+cat >> "$test_state/ifaces/wg0.wgconf" <<'EOF'
+[Peer]
+PublicKey = pubExtra
+AllowedIPs = 10.100.0.0/24, 10.101.0.0/24
+[Peer]
+PublicKey = pubOther
+AllowedIPs = fd10::/64
+EOF
+conflict='10.100.0.0/24 dev other0 proto static'
+printf '%s\n' "$conflict" >> "$test_state/routes4.main"
+sed -i '/^10\.20\.0\.0\/24 dev wg1/d' "$test_state/routes4.main"
+if run_wgksu repair-routes >/dev/null; then fail "reported success despite a conflict"; fi
+grep -Fxq "$conflict" "$test_state/routes4.main" || fail "overwrote the foreign prefix"
+grep -Fxq '10.101.0.0/24 dev wg0' "$test_state/routes4.main" || fail "skipped next prefix"
+grep -Fxq 'fd10::/64 dev wg0 metric 50' "$test_state/routes6.main" || fail "skipped next peer"
+grep -Fxq '10.20.0.0/24 dev wg1' "$test_state/routes4.main" || fail "skipped next interface"
+grep -Fq '10.10.0.0/24 dev wg1 proto kernel' "$test_state/routes4.main" || fail "repair clobbered connected route"
+: > "$test_data/manual_pause.wg0"
+rc=0
+run_wgksu start wg0 >/dev/null 2>"$test_tmp/repair-failed" || rc=$?
+[ "$rc" = 3 ] || fail "expected incomplete repair status 3, got $rc"
+grep -Fq 'tunnel is still running, but some routes could not be restored' "$test_tmp/repair-failed" ||
+  fail "missing live-tunnel diagnostic"
+[ ! -f "$test_data/manual_pause.wg0" ] || fail "accepted start did not clear manual pause"
+echo "A simultaneous route and DNS repair failure returns ordinary failure"
+: > "$test_data/manual_pause.wg0"
+printf '%s\n' 'ipt4 -t filter -I OUTPUT 1 -j WGKSU_DNS_BLOCK' > "$test_state/reject-ipt"
+: > "$test_state/ipt4.filter"
+rc=0
+run_wgksu start wg0 >/dev/null 2>"$test_tmp/dns-and-route-failed" || rc=$?
+[ "$rc" = 1 ] || fail "route plus DNS failure was misreported as code $rc"
+[ -f "$test_state/ifaces/wg0.up" ] || fail "DNS failure stopped the tunnel"
+[ -f "$test_data/manual_pause.wg0" ] || fail "failed DNS repair cleared manual pause"
+rm "$test_state/reject-ipt" "$test_data/manual_pause.wg0"
+if run_wgksu repair-routes wg0 >/dev/null; then fail "second repair swallowed conflict"; fi
+for iface in wg0 wg1; do
+  [ -f "$test_state/ifaces/$iface.up" ] || fail "conflict stopped $iface"
+done
+[ "$(grep -Fc 'refusing to replace existing IPv4 route for AllowedIPs 10.100.0.0/24' "$test_data/error.log")" -eq 1 ] ||
+  fail "missing or repeated conflict diagnostic"
+sed -i 's/dev other0/dev other1/' "$test_state/routes4.main"
+if run_wgksu repair-routes wg0 >/dev/null; then fail "ignored new conflict owner"; fi
+grep -Fq 'AllowedIPs 10.100.0.0/24 (dev other1)' "$test_data/error.log" || fail "new owner was not logged"
+sed -i '/^10\.100\.0\.0\/24 dev other1/d' "$test_state/routes4.main"
+run_wgksu repair-routes wg0 >/dev/null
+grep -Fxq '10.100.0.0/24 dev wg0' "$test_state/routes4.main" || fail "did not retry after conflict cleared"
+sed -i 's|^10\.100\.0\.0/24 dev wg0$|10.100.0.0/24 dev other1|' "$test_state/routes4.main"
+if run_wgksu repair-routes wg0 >/dev/null; then fail "ignored recurring conflict"; fi
+[ "$(grep -Fc 'AllowedIPs 10.100.0.0/24 (dev other1)' "$test_data/error.log")" -eq 2 ] ||
+  fail "recurring conflict did not log again"
+sed -i '/^10\.100\.0\.0\/24 dev other1/d' "$test_state/routes4.main"
+
 run_wgksu stop wg1 >/dev/null
 [ "$(wc -l < "$test_state/rules4")" -eq 1 ] || fail "stopping wg1 dropped IPv4 rule while wg0 is still running"
 [ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "stopping wg1 dropped IPv6 rule while wg0 is still running"
@@ -371,7 +484,7 @@ if grep -q '^198.51.100.10/32' "$test_state/routes4.main"; then
   fail "stopping wg1 left stale IPv4 endpoint route"
 fi
 
-echo "2a. An AllowedIPs route never replaces a same-prefix route owned by another interface"
+echo "2b. An AllowedIPs route never replaces a same-prefix route owned by another interface"
 cat > "$test_data/wg2.conf" <<'EOF'
 [Interface]
 PrivateKey = priv2
@@ -396,8 +509,59 @@ run_wgksu repair-routes wg0 >/dev/null
 [ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "repair-routes did not restore missing IPv6 policy rule"
 grep -q '^2001:db8::1/128 dev rmnet_data0' "$test_state/routes6.main" || fail "repair-routes did not update IPv6 endpoint route to rmnet_data0"
 
+echo "3a. Partial endpoint repair tracks both the old and newly pinned hosts for stop"
+cat >> "$test_state/ifaces/wg0.wgconf" <<'EOF'
+[Peer]
+PublicKey = pubNew
+Endpoint = 198.51.100.31:51820
+EOF
+sed -i 's/2001:db8::1]/2001:db8::2]/' "$test_state/ifaces/wg0.wgconf"
+printf '%s\n' '-6 route replace 2001:db8::2/128' > "$test_state/reject-ip-prefix"
+if run_wgksu repair-routes wg0 >/dev/null; then fail "partial endpoint failure reported success"; fi
+rm "$test_state/reject-ip-prefix"
+grep -Fq '198.51.100.31/32 via 192.168.1.1 dev wlan0' "$test_state/routes4.main" || fail "second endpoint not pinned"
+grep -Fxq '6 2001:db8::1' "$test_data/endpoint-routes.wg0" || fail "old endpoint lost after partial repair"
+[ "$(grep -Fxc '4 198.51.100.31' "$test_data/endpoint-routes.wg0")" -eq 1 ] || fail "new pin missing or duplicated"
+
+grep -Fq '2001:db8::1/128 dev rmnet_data0' "$test_state/routes6.main" || fail "partial repair deleted the old pin"
+
+echo "3b. Repair without a previous journal supports stop and later peer changes"
+cat > "$test_data/wg3.conf" <<'EOF'
+[Interface]
+PrivateKey = priv3
+Address = 10.30.0.2/32
+[Peer]
+PublicKey = pub30
+AllowedIPs = 10.30.0.0/24
+[Peer]
+PublicKey = pub31
+AllowedIPs = fd30::/64
+EOF
+for next_action in stop refresh; do
+  run_wgksu start wg3 >/dev/null
+  rm "$test_data/endpoint-routes.wg3"
+  # Listener peers acquired their endpoints after startup.
+  sed -i 's/^PublicKey = pub30$/&\nEndpoint = 198.51.100.30:51820/; s/^PublicKey = pub31$/&\nEndpoint = [2001:db8::30]:51820/' "$test_state/ifaces/wg3.wgconf"
+  printf '%s\n' '-6 route replace 2001:db8::30/128' > "$test_state/reject-ip-prefix"
+  if run_wgksu repair-routes wg3 >/dev/null; then fail "partial endpoint repair reported success"; fi
+  rm "$test_state/reject-ip-prefix"
+  grep -Fxq '4 198.51.100.30' "$test_data/endpoint-routes.wg3" || fail "missing first partial journal"
+  grep -Fq '198.51.100.30/32 via' "$test_state/routes4.main" || fail "missing first partial pin"
+  if [ "$next_action" = refresh ]; then
+    sed -i 's/198\.51\.100\.30/198.51.100.32/' "$test_state/ifaces/wg3.wgconf"
+    run_wgksu repair-routes wg3 >/dev/null
+    if grep -Fq '198.51.100.30' "$test_state/routes4.main" "$test_data/endpoint-routes.wg3"; then
+      fail "complete refresh kept a stale partial pin"
+    fi
+    grep -Fxq '4 198.51.100.32' "$test_data/endpoint-routes.wg3" || fail "missing replacement pin"
+  fi
+  run_wgksu stop wg3 >/dev/null
+  if grep -Eq '^198\.51\.100\.(30|32)/32 ' "$test_state/routes4.main"; then fail "endpoint leaked after stop"; fi
+done
+
 echo "4. Stopping final interface cleans up both IPv4 and IPv6 policy rules and endpoint routes"
 run_wgksu stop wg0 >/dev/null
+if grep -Fq '198.51.100.31/32' "$test_state/routes4.main"; then fail "partial endpoint leaked after stop"; fi
 [ "$(wc -l < "$test_state/rules4")" -eq 0 ] || fail "IPv4 policy rule was not removed after stopping all interfaces"
 [ "$(wc -l < "$test_state/rules6")" -eq 0 ] || fail "IPv6 policy rule was not removed after stopping all interfaces"
 if grep -q '^2001:db8::1/128' "$test_state/routes6.main"; then
@@ -412,7 +576,26 @@ grep -Fxq "$native" "$test_state/routes4.main" || fail "clobbered native uplink"
 for half in 0.0.0.0/1 128.0.0.0/1; do
   grep -Fxq "$half dev wg0" "$test_state/routes4.main" || fail "missing WG override for $half"
 done
+echo "4b. Repair restores only the missing half and keeps both halves if the uplink moves"
+sed -i '/^128\.0\.0\.0\/1 dev wg0/d' "$test_state/routes4.main"
+: > "$ip_log"
+run_wgksu repair-routes wg0 >/dev/null
+[ "$(grep -E ' route (add|replace|del) ' "$ip_log")" = 'ip -4 route add 128.0.0.0/1 dev wg0' ] ||
+  fail "partial split repair touched other routes"
+if grep -q '^wg set ' "$ip_log"; then fail "AllowedIPs-only repair reset the endpoint cache"; fi
+assert_quiet_repair
+sed -i '/^default via /d' "$test_state/routes4.main"
+assert_quiet_repair
+printf '%s\n' "$native" >> "$test_state/routes4.main"
+sed -i 's|^0.0.0.0/1 dev wg0$|0.0.0.0/1 dev other0|' "$test_state/routes4.main"
+sed -i '/^128\.0\.0\.0\/1 dev wg0/d' "$test_state/routes4.main"
+if run_wgksu repair-routes wg0 >/dev/null; then fail "ignored conflicting split route"; fi
+grep -Fxq '0.0.0.0/1 dev other0' "$test_state/routes4.main" || fail "overwrote a foreign half"
+grep -Fxq '128.0.0.0/1 dev wg0' "$test_state/routes4.main" || fail "first-half conflict blocked the other half"
+[ -f "$test_state/ifaces/wg0.up" ] || fail "split conflict stopped the tunnel"
+sed -i '/^0\.0\.0\.0\/1 dev other0/d' "$test_state/routes4.main"
 run_wgksu stop wg0 >/dev/null
+[ ! -f "$test_data/.allowed-route-errors.wg0" ] || fail "stop left stale conflict state"
 [ "$(cat "$test_state/routes4.main")" = "$native" ] || fail "did not leave native default intact"
 : > "$test_state/routes4.main"
 
