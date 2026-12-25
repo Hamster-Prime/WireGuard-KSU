@@ -145,54 +145,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   border: 0;
 }
 
-/* Always-reachable privacy controls in the solid sticky header (no blur layer). */
-.privacy-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 50px;
-  margin-top: 2px;
-  padding: 3px 4px 3px 10px;
-  border-radius: 12px;
-  background: var(--surface);
-  border: 1px solid var(--sep);
-}
-
-.privacy-summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-  color: var(--ink-2);
-}
-
-.privacy-summary svg { flex-shrink: 0; }
-
-.privacy-title {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--ink);
-  white-space: normal;
-  overflow-wrap: break-word;
-  line-height: 1.2;
-}
-
-.privacy-controls {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.privacy-temp-btn {
-  min-height: 44px;
-  padding: 6px 10px;
-  font-size: 0.75rem;
-  white-space: nowrap;
-}
-
 .privacy-note, .editor-mode-note {
   margin: 12px 12px 0;
   font-size: 0.75rem;
@@ -227,7 +179,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
+  flex: 1 1 auto;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -262,6 +215,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   text-overflow: ellipsis;
 }
 .header-status.on { color: var(--green); }
+.header-status > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .status-dot {
   width: 6px;
@@ -277,7 +236,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .icon-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -298,6 +257,42 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .icon-btn.danger:hover { background: var(--red-soft); color: var(--red); }
 .icon-btn.spinning svg { animation: spin 0.75s linear infinite; }
 .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.privacy-icon-btn {
+  position: relative;
+  padding: 0;
+}
+.privacy-icon-btn .privacy-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.privacy-icon-btn[data-state="masked"] { color: var(--green); background: var(--green-soft); }
+.privacy-icon-btn[data-state="masked"]:hover:not(:disabled) { color: var(--green); background: var(--green-soft); }
+.privacy-icon-btn[data-state="temp"] {
+  color: var(--amber);
+  background: var(--amber-soft);
+  width: 44px;
+  min-width: 44px;
+  padding: 0 2px;
+  gap: 2px;
+}
+.privacy-icon-btn[data-state="temp"]:hover:not(:disabled) { color: var(--amber); background: var(--amber-soft); }
+.privacy-icon-btn[data-state="unmasked"] { color: var(--red); background: var(--red-soft); }
+.privacy-icon-btn[data-state="unmasked"]:hover:not(:disabled) { color: var(--red); background: var(--red-soft); }
+.privacy-icon-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.privacy-icon-btn[data-state="unmasked"]:disabled { opacity: 0.9; }
+.privacy-icon-btn[data-state="temp"]:disabled { opacity: 0.62; }
+.privacy-countdown {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.privacy-countdown[hidden] { display: none; }
+.dns-stack { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.35; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -388,14 +383,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 4px 7px;
-  margin-top: 18px;
+  min-height: 20px;
+  padding: 0 4px;
+  margin: 20px 0 8px;
 }
-.sec-head:first-child { margin-top: 2px; }
+.sec-head.flush { margin-top: 0; }
 .sec-title {
   font-size: 0.78125rem;
   font-weight: 600;
   color: var(--ink-2);
+  line-height: 1.35;
+  text-wrap: pretty;
 }
 .sec-meta {
   font-size: 0.75rem;
@@ -416,14 +414,23 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .sheet + .sheet { margin-top: 12px; }
 
 .sheet-pad { padding: 16px; }
+.sheet-footer {
+  padding: 14px 16px;
+  border-top: 1px solid var(--sep);
+}
+.stack-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 
 .cell {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 13px 16px;
-  min-height: 48px;
+  padding: 14px 16px;
+  min-height: 50px;
   position: relative;
 }
 .cell + .cell::before {
@@ -446,10 +453,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
+  padding: 14px 16px;
 }
 
 .cell-left {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
 }
 
@@ -458,6 +466,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   font-weight: 500;
   color: var(--ink);
   overflow-wrap: break-word;
+  text-wrap: pretty;
 }
 .cell-label.muted {
   color: var(--ink-2);
@@ -465,6 +474,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   flex: 0 1 auto;
   min-width: 0;
 }
+.cell-label.label-nowrap { white-space: nowrap; flex-shrink: 0; }
 
 .mask-nowrap { white-space: nowrap; word-break: normal; }
 .privacy-warn-text { color: var(--amber); font-weight: 500; }
@@ -476,10 +486,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 
 .cell-sub {
-  margin-top: 2px;
+  margin-top: 0;
   font-size: 0.75rem;
   color: var(--ink-2);
   line-height: 1.45;
+}
+.cell-left .cell-sub { margin-top: 3px; }
+.cell-left .cell-sub + .cell-sub { margin-top: 4px; }
+
+.stack-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
 }
 
 .cell-val {
@@ -593,6 +613,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 /* Strict Geometric Button Grids */
 .btn-grid-1 { display: grid; grid-template-columns: 1fr; gap: 10px; }
 .btn-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.sub-tabs { margin-bottom: 12px; }
+.log-filter { margin-bottom: 12px; }
+.section-actions { margin-top: 14px; }
+.modal-field { margin-bottom: 14px; }
+.modal-field:last-child { margin-bottom: 0; }
+.chip-actions-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.peer-key-label { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.notice.notice-inline { margin-bottom: 0; }
+.editor-validation-wrap { padding: 0 16px 12px; }
+.key-result-hint { margin-bottom: 10px; }
+.sheet-top-border { border-top: 1px solid var(--sep); }
 
 .btn {
   display: inline-flex;
@@ -644,17 +675,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .seg.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .seg.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .seg.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.seg.seg-wifi { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; }
-.seg.seg-wifi .seg-btn:nth-child(-n+3) { grid-column: span 2; }
-.seg.seg-wifi .seg-btn:nth-child(n+4) { grid-column: span 3; }
+.seg.seg-wifi {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(48px, 1fr);
+  gap: 4px;
+}
+.seg.seg-wifi .seg-btn { overflow-wrap: normal; word-break: normal; }
 
 .seg-btn {
   min-height: 44px;
-  padding: 6px 6px;
+  padding: 7px 8px;
   border-radius: 8px;
   font-size: 0.78125rem;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   color: var(--ink-2);
   text-align: center;
   display: inline-flex;
@@ -868,12 +902,13 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   font-size: 0.75rem;
   line-height: 1.65;
   font-variant-numeric: tabular-nums;
-  contain: content;
+  contain: layout style;
   -webkit-overflow-scrolling: touch;
 }
-.log-line { padding: 2px 0; word-break: break-word; }
-.log-ts { color: var(--ink-3); margin-right: 6px; }
-.log-tag { color: var(--ink); font-weight: 600; margin-right: 6px; }
+.log-line { padding: 2px 0; overflow-wrap: anywhere; word-break: normal; }
+.log-line + .log-line { margin-top: 2px; }
+.log-ts { color: var(--ink-3); margin-right: 6px; white-space: nowrap; }
+.log-tag { color: var(--ink); font-weight: 600; margin-right: 6px; white-space: nowrap; }
 .log-err { color: var(--red); }
 .log-warn { color: var(--amber); }
 .log-ok { color: var(--green); }
@@ -1029,6 +1064,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 @media (min-width: 681px) {
   .desktop-nav { display: grid; }
   .bottom-bar { display: none; }
+  .seg.seg-wifi { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .main { padding: 20px 24px 48px; }
   .topbar-inner { padding: 10px 24px 0; }
   .backdrop { align-items: center; }
@@ -1037,19 +1073,37 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 }
 
 @media (max-height: 500px) and (orientation: landscape) {
-  .topbar-inner { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 10px; padding-top: 3px; }
-  .topbar-row { grid-column: 1; grid-row: 1; }
-  .privacy-strip { grid-column: 1; grid-row: 2; margin: 0; min-height: 44px; padding-top: 0; padding-bottom: 0; }
-  .iface-bar { grid-column: 1; grid-row: 3; padding: 2px 0 4px; }
-  .desktop-nav { grid-column: 1; grid-row: 4; margin-bottom: 2px; }
+  .topbar-inner { padding-top: 3px; }
+  .iface-bar { padding: 4px 0 6px; }
+  .desktop-nav { margin-bottom: 4px; }
   .main { padding-top: 10px; }
 }
 
-@media (max-height: 500px) and (orientation: landscape) and (min-width: 681px) {
-  .topbar-inner { grid-template-columns: minmax(0, 1fr) minmax(300px, 350px); }
-  .privacy-strip { grid-column: 2; grid-row: 1; min-width: 0; }
-  .iface-bar { grid-column: 1; grid-row: 2; }
-  .desktop-nav { grid-column: 2; grid-row: 2; margin-bottom: 0; }
+@media (min-width: 681px) and (max-height: 500px) {
+  .topbar-inner { padding-top: 3px; }
+  .topbar-subrow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 4px;
+  }
+  .topbar-subrow .iface-bar {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-bottom: 0;
+    padding: 2px 0;
+  }
+  .topbar-subrow .desktop-nav {
+    flex: 0 0 min(52vw, 420px);
+    width: min(52vw, 420px);
+    margin-bottom: 0;
+  }
+  .main { padding-top: 10px; }
+}
+
+@media (max-width: 380px) {
+  .brand-mark { display: none; }
+  .brand { gap: 7px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1070,6 +1124,10 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         <span id="headerStatus" class="header-status"><span class="status-dot"></span><span data-i18n="checking">Checking</span></span>
       </div>
       <div class="icon-actions">
+        <button id="tempRevealBtn" class="icon-btn privacy-icon-btn" type="button" data-state="masked" aria-label="Reveal 30s" aria-pressed="false" aria-describedby="redactionDescription">
+          <span class="privacy-icon" data-icon="masked" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+          <span id="tempRevealCountdown" class="privacy-countdown" aria-hidden="true" hidden></span>
+        </button>
         <button id="refreshBtn" class="icon-btn" type="button" aria-label="Refresh">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
         </button>
@@ -1079,26 +1137,19 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       </div>
     </div>
 
-    <div class="privacy-strip" id="privacyStrip">
-      <div class="privacy-summary">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9.5 12.2 11.3 14l3.5-3.8"/></svg>
-        <span id="redactionTitle" class="privacy-title" data-i18n="redactTitle">Sensitive data masking</span>
-        <span id="redactionStatusText" class="tag green" aria-live="polite">On</span>
-      </div>
-      <span id="redactionDescription" class="sr-only">Sensitive data masking is enabled.</span>
-      <div class="privacy-controls">
-        <button id="tempRevealBtn" class="btn btn-secondary btn-sm privacy-temp-btn" type="button" aria-pressed="false" data-i18n="btnTempReveal">Reveal 30s</button>
-      </div>
+    <span id="redactionStatusText" class="sr-only" role="status" aria-live="polite">On</span>
+    <span id="redactionDescription" class="sr-only">Sensitive data masking is enabled.</span>
+
+    <div class="topbar-subrow">
+      <div id="ifaceBar" class="iface-bar" role="tablist" aria-label="Interfaces"></div>
+
+      <nav class="desktop-nav" role="tablist" aria-label="Navigation">
+        <button class="desktop-tab active" data-tab="overview" role="tab" aria-selected="true" data-i18n="tabOverview">Overview</button>
+        <button class="desktop-tab" data-tab="auto" role="tab" aria-selected="false" data-i18n="tabAuto">Auto</button>
+        <button class="desktop-tab" data-tab="config" role="tab" aria-selected="false" data-i18n="tabConfig">Config</button>
+        <button class="desktop-tab" data-tab="logs" role="tab" aria-selected="false" data-i18n="tabLogs">Logs</button>
+      </nav>
     </div>
-
-    <div id="ifaceBar" class="iface-bar" role="tablist" aria-label="Interfaces"></div>
-
-    <nav class="desktop-nav" role="tablist" aria-label="Navigation">
-      <button class="desktop-tab active" data-tab="overview" role="tab" aria-selected="true" data-i18n="tabOverview">Overview</button>
-      <button class="desktop-tab" data-tab="auto" role="tab" aria-selected="false" data-i18n="tabAuto">Auto</button>
-      <button class="desktop-tab" data-tab="config" role="tab" aria-selected="false" data-i18n="tabConfig">Config</button>
-      <button class="desktop-tab" data-tab="logs" role="tab" aria-selected="false" data-i18n="tabLogs">Logs</button>
-    </nav>
   </div>
 </header>
 
@@ -1119,7 +1170,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   <section id="panel-config" class="panel" role="tabpanel">
     <div id="configHint" style="display:none"></div>
 
-    <div class="sec-head">
+    <div class="sec-head flush">
       <span class="sec-title" id="configFileTitle" data-i18n="configTitle">Configuration</span>
       <div class="icon-actions">
         <button id="toggleSecretBtn" class="icon-btn" type="button" aria-label="Toggle secrets" aria-pressed="false">
@@ -1138,7 +1189,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       <div id="configViewWrap">
         <div id="configPreviewBanner" class="notice ok privacy-note" role="status">Redacted read-only preview</div>
         <div id="configView" class="code-block" data-i18n="loading">Loading...</div>
-        <div class="sheet-pad" style="border-top:1px solid var(--sep)">
+        <div class="sheet-footer">
           <div class="btn-grid-1">
             <button id="editConfigBtn" class="btn btn-primary" type="button" data-i18n="btnEdit">Edit Config</button>
           </div>
@@ -1148,10 +1199,10 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       <div id="configEditWrap" style="display:none">
         <div id="editorModeBanner" class="notice warn editor-mode-note" role="note" data-i18n="editorRealNote">Real config editor (unredacted): Save writes only the exact text in this editor, never preview masks.</div>
         <textarea id="configEditor" class="editor" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
-        <div id="editorValidationWrap" style="display:none;padding:0 16px 12px">
-          <div id="editorValidation" class="notice warn" style="margin-bottom:0"></div>
+        <div id="editorValidationWrap" class="editor-validation-wrap" style="display:none">
+          <div id="editorValidation" class="notice warn notice-inline"></div>
         </div>
-        <div class="sheet-pad" style="border-top:1px solid var(--sep);display:flex;flex-direction:column;gap:8px">
+        <div class="sheet-footer stack-actions">
           <div class="btn-grid-2">
             <button id="saveConfigBtn" class="btn btn-secondary" type="button" data-i18n="btnSave">Save</button>
             <button id="saveRestartBtn" class="btn btn-primary" type="button" data-i18n="btnSaveRestart">Save &amp; Restart</button>
@@ -1173,7 +1224,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
           <button id="insertPrivKeyBtn" class="btn btn-primary" type="button" style="display:none" data-i18n="btnInsertPrivKey">Use Private Key</button>
         </div>
       </div>
-      <div id="keyResult" style="display:none;border-top:1px solid var(--sep)">
+      <div id="keyResult" class="sheet-top-border" style="display:none">
         <div id="keyPrivRow" class="cell clickable" role="button" tabindex="0">
           <span class="cell-label muted" data-i18n="privateKey">Private Key</span>
           <span id="keyPriv" class="cell-val mono"></span>
@@ -1182,8 +1233,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
           <span class="cell-label muted" data-i18n="publicKey">Public Key</span>
           <span id="keyPub" class="cell-val mono"></span>
         </div>
-        <div class="sheet-pad" style="border-top:1px solid var(--sep)">
-          <div class="cell-sub" id="keyResultHint" style="margin-bottom:8px"></div>
+        <div class="sheet-footer">
+          <div class="cell-sub key-result-hint" id="keyResultHint"></div>
           <button id="keyRevealBtn" class="btn btn-secondary btn-sm" type="button" style="width:100%" aria-pressed="false" data-i18n="btnTempReveal">Reveal 30s</button>
         </div>
       </div>
@@ -1192,7 +1243,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   <!-- TAB 4: LOGS & DIAGNOSTICS -->
   <section id="panel-logs" class="panel" role="tabpanel">
-    <div class="seg cols-3" id="logSubTabs" role="tablist" style="margin-bottom:14px">
+    <div class="seg cols-3 sub-tabs" id="logSubTabs" role="tablist">
       <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-logtab="diag" data-i18n="diagTab">Diagnostics</button>
       <button class="seg-btn" type="button" role="tab" aria-selected="false" data-logtab="runtime" data-i18n="runtimeLogTitle">Runtime Log</button>
       <button class="seg-btn" type="button" role="tab" aria-selected="false" data-logtab="dns" data-i18n="reresolveLog">DNS Log</button>
@@ -1201,12 +1252,12 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     <div id="logPanelDiag"></div>
 
     <div id="logPanelRuntime" style="display:none">
-      <div style="margin-bottom:10px">
+      <div class="log-filter">
         <input id="logFilterInput" class="input" type="search" placeholder="Filter...">
       </div>
       <div class="sheet">
         <div id="runtimeLogBox" class="log-scroll"></div>
-        <div class="sheet-pad" style="border-top:1px solid var(--sep)">
+        <div class="sheet-footer">
           <div class="btn-grid-2">
             <button id="copyRuntimeLogBtn" class="btn btn-secondary" type="button" data-i18n="btnCopyLog">Copy Log</button>
             <button id="clearRuntimeLogBtn" class="btn btn-danger" type="button" data-i18n="btnClearLog">Clear Log</button>
@@ -1218,7 +1269,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     <div id="logPanelDns" style="display:none">
       <div class="sheet">
         <div id="dnsLogBox" class="log-scroll"></div>
-        <div class="sheet-pad" style="border-top:1px solid var(--sep)">
+        <div class="sheet-footer">
           <div class="btn-grid-2">
             <button id="copyDnsLogBtn" class="btn btn-secondary" type="button" data-i18n="btnCopyLog">Copy Log</button>
             <button id="clearDnsLogBtn" class="btn btn-danger" type="button" data-i18n="btnClearLog">Clear Log</button>
@@ -1256,11 +1307,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       <button id="closeSettingsBtn" class="btn btn-secondary btn-sm" type="button" data-i18n="btnClose">Done</button>
     </div>
 
-    <div class="sec-head" style="margin-top:0">
+    <div class="sec-head flush">
       <span class="sec-title" data-i18n="moduleSettingsTitle">Module Settings</span>
       <span id="mountMeta" class="sec-meta"></span>
     </div>
-    <div class="sheet" style="margin-bottom:14px">
+    <div class="sheet">
       <div class="cell">
         <div class="cell-left">
           <div class="cell-label" id="notifToggleText" data-i18n="notifToggleText">Status bar notification</div>
@@ -1337,12 +1388,12 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     <div class="modal-head">
       <div id="newIfaceModalTitle" class="modal-title" data-i18n="modalNewTitle">New Interface</div>
     </div>
-    <div style="margin-bottom:14px">
-      <div class="sec-head" style="margin-top:0"><label class="sec-title" for="newIfaceName" data-i18n="modalNewNameLabel">Interface name</label></div>
+    <div class="modal-field">
+      <div class="sec-head flush"><label class="sec-title" for="newIfaceName" data-i18n="modalNewNameLabel">Interface name</label></div>
       <input id="newIfaceName" class="input" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="wg0">
     </div>
-    <div style="margin-bottom:16px">
-      <div class="sec-head" style="margin-top:0"><span class="sec-title" data-i18n="modalNewTemplateLabel">Template</span></div>
+    <div class="modal-field">
+      <div class="sec-head flush"><span class="sec-title" data-i18n="modalNewTemplateLabel">Template</span></div>
       <div class="radio-list">
         <label class="radio-opt">
           <input type="radio" name="newIfaceTpl" value="dual" checked>
@@ -1398,10 +1449,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   const REVEAL_TTL_MS = 30000;
   const MASK_TOKEN = '••••••••';
   const MASK_KEY = '••••••••••••';
-  const MASK_IP4 = '•••.•••.•••.•••';
-  const MASK_IP6 = '••••::••••';
-  const MASK_PORT = '••••';
-  const MASK_ENDPOINT = `${MASK_TOKEN}:${MASK_PORT}`;
+  const PRIVACY_ICON_SVGS = {
+    masked: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>',
+    temp: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+    unmasked: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="4" y1="4" x2="20" y2="20"/></svg>'
+  };
 
   const FALLBACK_I18N = {
     appTitle: 'WireGuard', checking: 'Checking', loading: 'Loading...',
@@ -1409,10 +1461,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     btnShowSecrets: 'Show Secrets', btnHideSecrets: 'Hide Secrets',
     redactTitle: 'Sensitive data masking',
     redactBadgeOn: 'On', redactBadgeOff: 'Off', redactBadgeTemp: 'Temp view',
-    redactOnDesc: 'Masks keys, endpoints, IPs, DNS and SSIDs. Saved locally; status and traffic stay visible.',
+    redactOnDesc: 'Masks keys, Wi-Fi names, domains and public IP tails. Private IPs, ports and SIM network names stay visible. Saved locally.',
     redactOffDesc: 'Masking is off in your saved preference and stays off after reload.',
     redactTempDesc: 'Masking stays on elsewhere. Only the current section is temporarily visible and auto-hides in 30 seconds.',
     btnTempReveal: 'Reveal 30s', btnHideNow: 'Hide now',
+    startPartialRestoreFallback: 'The tunnel is running, but some routes could not be restored. See the log for details.',
     redactOffWarning: 'Sensitive data is shown in plain text.',
     redactTempDisabledHint: 'Temporary view is available only while masking is on.',
     redactPersistFailed: 'Could not access local storage; masking stays enabled.',
@@ -1420,6 +1473,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     previewTempNote: 'Temporary plaintext preview (read-only): auto-hides after 30s and is never written back.',
     previewUnmaskedNote: 'Plaintext preview (read-only): the persistent masking switch is off. Turn it on in Settings to mask again.',
     editorRealNote: 'Real config editor (unredacted): Save writes only the exact text in this editor, never preview masks.',
+    editorDraftNote: 'Unsaved draft (memory only): resumed in the unredacted editor. Cancel discards this draft; Save writes the editor text.',
+    btnContinueEdit: 'Continue Editing',
+    editorConflictNote: 'Configuration changed elsewhere. Your unsaved draft is kept and has not been written; review it before saving or cancel to discard it.',
     maskInEditorError: 'Mask characters were detected and saving was blocked. Enter real values and remove all mask characters.',
     revealToCopyToast: 'Sensitive data is masked. Use “Reveal 30s” to view and copy it.',
     copiedMaskedToast: 'Copied redacted text',
@@ -1433,6 +1489,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   let toastTimer = null;
   let pollTimer = null;
   let revealTimer = null;
+  let revealTickTimer = null;
   let editorDebounce = null;
   let logFilterDebounce = null;
   let inFlight = false;
@@ -1480,6 +1537,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     currentIface: '',
     snapshot: null,
     editing: false,
+    editorDrafts: new Map(),
+    editSession: null,
+    savingConfig: false,
     redact: readInitialRedaction(),
     revealScope: '',
     revealUntil: 0,
@@ -1635,38 +1695,50 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   // --- Display-only Sensitive Data Redaction ---
   // Raw values stay in JS state (and in the explicitly unredacted editor while
-  // editing). They are never placed in masked DOM text, attributes, or tooltips.
+  // editing). Masked output keeps private IPs, ports and SIM carrier names
+  // visible, and never places raw keys, SSIDs or domains in masked DOM text.
+  const NON_DOMAIN_EXTS = new Set([
+    'conf', 'log', 'json', 'apk', 'zip', 'prop', 'pid', 'lock', 'tmp', 'xml',
+    'state', 'active', 'backup', 'rules', 'ssids'
+  ]);
+  const COMMON_DOMAIN_TLDS = new Set(['com', 'net', 'org', 'io', 'cn']);
+  const ALLOWED_PKG_PREFIXES = [
+    'io.github.pengdingkang.', 'io.github.a13e300.', 'me.weishu.', 'me.bmax.'
+  ];
+  const LITERAL_EDGE_RE = /[\p{L}\p{N}_]/u;
+
   function isValidIpv4(value) {
     const parts = String(value || '').split('.');
     return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
   }
 
-  function isValidIpv6(value) {
-    const s = String(value || '').split('%')[0];
-    if (!s || !s.includes(':') || s.includes(':::')) return false;
-    const halves = s.split('::');
-    if (halves.length > 2) return false;
-    const countGroups = (part) => {
-      if (!part) return 0;
-      const items = part.split(':');
-      let n = 0;
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (item.includes('.')) {
-          if (i !== items.length - 1 || !isValidIpv4(item)) return -1;
-          n += 2;
-        } else {
-          if (!/^[0-9A-Fa-f]{1,4}$/.test(item)) return -1;
-          n += 1;
-        }
-      }
-      return n;
-    };
-    if (halves.length === 2) {
-      const a = countGroups(halves[0]), b = countGroups(halves[1]);
-      return a >= 0 && b >= 0 && a + b <= 7;
+  function expandIpv6(value) {
+    const raw = String(value || '').split('%')[0].toLowerCase();
+    if (!raw || !raw.includes(':') || raw.includes(':::')) return null;
+    if (raw.includes('.')) {
+      const lastColon = raw.lastIndexOf(':');
+      const v4 = raw.slice(lastColon + 1);
+      if (lastColon < 0 || !isValidIpv4(v4)) return null;
+      const o = v4.split('.').map(Number);
+      const hi = ((o[0] << 8) | o[1]).toString(16);
+      const lo = ((o[2] << 8) | o[3]).toString(16);
+      return expandIpv6(`${raw.slice(0, lastColon + 1)}${hi}:${lo}`);
     }
-    return countGroups(s) === 8;
+    const halves = raw.split('::');
+    if (halves.length > 2) return null;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    if ([...left, ...right].some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+    if (halves.length === 2) {
+      const missing = 8 - left.length - right.length;
+      if (missing < 1) return null;
+      return [...left, ...Array(missing).fill('0'), ...right];
+    }
+    return left.length === 8 ? left : null;
+  }
+
+  function isValidIpv6(value) {
+    return expandIpv6(value) !== null;
   }
 
   function escapeRegExp(value) {
@@ -1686,15 +1758,109 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     return s;
   }
 
+  function isPublicIpv4(value) {
+    if (!isValidIpv4(value)) return false;
+    const [a, b, c, d] = String(value).split('.').map(Number);
+    if (a === 10 || a === 127) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 0 && b === 0 && c === 0 && d === 0) return false;
+    if (a >= 224 && a <= 239) return false;
+    if (a === 255 && b === 255 && c === 255 && d === 255) return false;
+    return true;
+  }
+
+  function isPrivateIpv6Groups(groups) {
+    if (!groups || groups.length !== 8) return false;
+    const nums = groups.map((g) => parseInt(g, 16));
+    if (nums.every((n) => n === 0)) return true; // ::
+    if (nums.slice(0, 7).every((n) => n === 0) && nums[7] === 1) return true; // ::1
+    if ((nums[0] & 0xffc0) === 0xfe80) return true; // fe80::/10
+    if ((nums[0] & 0xfe00) === 0xfc00) return true; // fc00::/7
+    if ((nums[0] & 0xff00) === 0xff00) return true; // ff00::/8
+    return false;
+  }
+
+  function mappedV4FromGroups(groups) {
+    if (!groups || groups.length !== 8) return '';
+    if (!groups.slice(0, 5).every((g) => parseInt(g, 16) === 0) || parseInt(groups[5], 16) !== 0xffff) return '';
+    const hi = parseInt(groups[6], 16), lo = parseInt(groups[7], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+
+  function maskPublicIpv4Text(ip) {
+    const p = String(ip).split('.');
+    return `${p[0]}.${p[1]}.•.•`;
+  }
+
+  function parseHostPortToken(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return null;
+    let hostPart = raw, port = '', brackets = false;
+    const bm = raw.match(/^\[([^\]]+)\](?::(\d{1,5}))?$/);
+    if (bm) {
+      hostPart = bm[1];
+      port = bm[2] || '';
+      brackets = true;
+    } else if (raw.includes('[') || raw.includes(']')) {
+      return null;
+    } else {
+      const firstColon = raw.indexOf(':'), lastColon = raw.lastIndexOf(':');
+      if (firstColon > 0 && firstColon === lastColon && /^\d{1,5}$/.test(raw.slice(lastColon + 1))) {
+        hostPart = raw.slice(0, lastColon);
+        port = raw.slice(lastColon + 1);
+      }
+    }
+    if (port && Number(port) > 65535) return null;
+    let host = hostPart, cidr = '', zone = '';
+    const slash = host.indexOf('/');
+    if (slash >= 0) {
+      cidr = host.slice(slash + 1);
+      host = host.slice(0, slash);
+      if (!/^\d{1,3}$/.test(cidr)) return null;
+    }
+    const pct = host.indexOf('%');
+    if (pct >= 0) {
+      zone = host.slice(pct + 1);
+      host = host.slice(0, pct);
+      if (!zone) return null;
+    }
+    return { raw, host, port, cidr, zone, brackets };
+  }
+
+  // Format a validated IP (with optional CIDR/zone/brackets/port) token.
+  function formatMaskedIpParts(p) {
+    const maxPfx = p.host.includes(':') ? 128 : 32;
+    if (p.cidr && Number(p.cidr) > maxPfx) return MASK_TOKEN;
+    const pfx = p.cidr ? `/${p.cidr}` : '';
+    const port = p.port ? `:${p.port}` : '';
+    if (isValidIpv4(p.host)) {
+      if (!isPublicIpv4(p.host)) return p.raw;
+      const out = `${maskPublicIpv4Text(p.host)}${pfx}${port}`;
+      return p.brackets ? `[${maskPublicIpv4Text(p.host)}${pfx}]${port}` : out;
+    }
+    const groups = expandIpv6(p.host);
+    if (!groups) return MASK_TOKEN;
+    const mappedV4 = mappedV4FromGroups(groups);
+    if (mappedV4) {
+      const inner = isPublicIpv4(mappedV4) ? maskPublicIpv4Text(mappedV4) : mappedV4;
+      const hostOut = `::ffff:${inner}${pfx}`;
+      return (p.brackets || p.port) ? `[${hostOut}]${port}` : hostOut;
+    }
+    if (isPrivateIpv6Groups(groups)) return p.raw;
+    const h0 = parseInt(groups[0], 16).toString(16), h1 = parseInt(groups[1], 16).toString(16);
+    const hostOut = `${h0}:${h1}:••••${pfx}`;
+    return (p.brackets || p.port) ? `[${hostOut}]${port}` : hostOut;
+  }
+
   function maskIpValue(value) {
     const s = String(value || '').trim();
-    const slash = s.indexOf('/');
-    const host = slash >= 0 ? s.slice(0, slash) : s;
-    const rawPfx = slash >= 0 ? s.slice(slash + 1) : '';
-    const maxPfx = host.includes(':') ? 128 : 32;
-    const pfx = slash >= 0 && /^\d{1,3}$/.test(rawPfx) && Number(rawPfx) <= maxPfx ? `/${rawPfx}` : '';
-    if (isValidIpv4(host)) return `${MASK_IP4}${pfx}`;
-    if (isValidIpv6(host)) return `${MASK_IP6}${pfx}`;
+    if (isMaskedEndpointFormat(s)) return s;
+    const p = parseHostPortToken(s);
+    if (!p) return MASK_TOKEN;
+    if (isValidIpv4(p.host) || expandIpv6(p.host)) return formatMaskedIpParts(p);
     return MASK_TOKEN;
   }
 
@@ -1702,168 +1868,597 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     return (Array.isArray(list) ? list : []).filter(Boolean).map(maskIpValue).join(', ');
   }
 
+  function maskDnsToken(token) {
+    const clean = String(token || '').trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (!clean) return '';
+    if (isMaskedEndpointFormat(clean)) return clean;
+    const p = parseHostPortToken(clean);
+    if (p && (isValidIpv4(p.host) || expandIpv6(p.host))) return formatMaskedIpParts(p);
+    return MASK_TOKEN;
+  }
+
   function maskDnsValue(value) {
-    return String(value || '').split(',').map((s) => s.trim()).filter(Boolean)
-      .map((token) => (isValidIpv4(token.split('/')[0]) || isValidIpv6(token.split('/')[0])) ? maskIpValue(token) : MASK_TOKEN)
-      .join(', ');
+    return String(value || '').split(',').map(maskDnsToken).filter(Boolean).join(', ');
   }
 
   function maskAllowedIpsValue(value) {
     return String(value || '').split(',').map((s) => s.trim()).filter(Boolean).map((cidr) => {
-      // Universal defaults describe routing policy, not a private network.
       if (cidr === '0.0.0.0/0' || cidr === '::/0') return cidr;
       return maskIpValue(cidr);
     }).join(', ');
   }
 
+  function isMaskedEndpointFormat(value) {
+    const s = String(value || '').trim();
+    if (!s) return false;
+    let body = s, portStr = '', pfxStr = '';
+    const hasBracket = s.startsWith('[');
+    if (hasBracket) {
+      const close = s.indexOf(']');
+      if (close < 0) return false;
+      body = s.slice(1, close);
+      const rest = s.slice(close + 1);
+      if (rest) {
+        if (!rest.startsWith(':')) return false;
+        portStr = rest.slice(1);
+      }
+    } else {
+      if (s.includes('[') || s.includes(']')) return false;
+      const lastColon = s.lastIndexOf(':');
+      if (lastColon >= 0) {
+        const after = s.slice(lastColon + 1);
+        if (/^\d{1,5}$/.test(after)) {
+          portStr = after;
+          body = s.slice(0, lastColon);
+        }
+      }
+    }
+    const slash = body.indexOf('/');
+    if (slash >= 0) {
+      pfxStr = body.slice(slash + 1);
+      body = body.slice(0, slash);
+      if (!/^\d{1,3}$/.test(pfxStr) || body.includes('/')) return false;
+    }
+    let maxPfx = 0;
+    if (/^•{4,}$/.test(body)) {
+      maxPfx = 128;
+    } else {
+      let m = body.match(/^(\d{1,3})\.(\d{1,3})\.•\.•$/);
+      if (m) {
+        if (Number(m[1]) > 255 || Number(m[2]) > 255) return false;
+        maxPfx = 32;
+      } else if (/^[0-9a-f]{1,4}:[0-9a-f]{1,4}:••••$/i.test(body)) {
+        maxPfx = 128;
+      } else {
+        m = body.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.•\.•$/i);
+        if (!m || Number(m[1]) > 255 || Number(m[2]) > 255) return false;
+        maxPfx = 128;
+      }
+    }
+    if (slash >= 0 && Number(pfxStr) > maxPfx) return false;
+    if (portStr && (!/^\d{1,5}$/.test(portStr) || Number(portStr) > 65535)) return false;
+    return true;
+  }
+
   function maskEndpointValue(value) {
     const s = String(value || '').trim();
     if (!s || s === '(none)') return s;
-    if (/^\[[^\]]+\]:\d{1,5}$/.test(s)) return MASK_ENDPOINT;
-    const host = endpointHostOf(s);
-    if (host && s.slice(s.lastIndexOf(':') + 1) !== s && /:\d{1,5}$/.test(s)) return MASK_ENDPOINT;
-    if (isValidIpv4(host)) return MASK_IP4;
-    if (isValidIpv6(host)) return MASK_IP6;
+    // Only pass through whole tokens in our exact mask grammar; mixed strings
+    // that merely contain a bullet must still be masked normally.
+    if (isMaskedEndpointFormat(s)) return s;
+    const p = parseHostPortToken(s);
+    if (p && (isValidIpv4(p.host) || expandIpv6(p.host))) return formatMaskedIpParts(p);
+    return `${MASK_TOKEN}${p && p.port ? `:${p.port}` : ''}`;
+  }
+
+  function isDomainHostName(name, allowSingleLabel = false) {
+    const value = String(name || '').replace(/\.+$/, '');
+    if (!value || value.length > 253 || /\s/.test(value)) return false;
+    const labels = value.split('.');
+    if (labels.length === 1) {
+      return Boolean(allowSingleLabel && /^[\p{L}_][\p{L}\p{N}\p{M}_-]*$/u.test(labels[0]) && /[\p{L}\p{N}]/u.test(labels[0]));
+    }
+    return labels.every((label) => label.length > 0 && !label.startsWith('-') && !label.endsWith('-') &&
+      /^[\p{L}\p{N}\p{M}_-]+$/u.test(label) && /[\p{L}\p{N}_]/u.test(label));
+  }
+
+  function looksLikeEndpointToken(token, allowSingleLabel) {
+    const s = String(token || '').replace(/[.,;]+$/, '');
+    if (!s || /^(?:IPv[46]|route|routes|ready)$/i.test(s)) return false;
+    if (s.startsWith('[') || isValidIpv4(s) || isValidIpv6(s)) return true;
+    const multiHost = (host) => isDomainHostName(host, false) || /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(host);
+    const singleHostWithLetter = (host) => /^[\p{L}\p{N}_-]+$/u.test(host) && /\p{L}/u.test(host);
+    if (allowSingleLabel && !s.includes(':') && singleHostWithLetter(s)) return true;
+    const colonIdx = s.indexOf(':');
+    if (colonIdx > 0 && colonIdx === s.lastIndexOf(':')) {
+      const hostPart = s.slice(0, colonIdx), portPart = s.slice(colonIdx + 1);
+      if (/^\d+$/.test(portPart)) {
+        if (isValidIpv4(hostPart) || isValidIpv6(hostPart)) {
+          const p = parseHostPortToken(s);
+          if (p && p.port) return true;
+        } else if (!hostPart.includes('.') && singleHostWithLetter(hostPart)) return true;
+        else if (hostPart.includes('.') && multiHost(hostPart)) return true;
+      }
+    }
+    return multiHost(s) || /^localhost$/i.test(s);
+  }
+
+  function isKnownDomainName(name, knownSet) {
+    return Boolean(knownSet && knownSet.has(String(name || '').toLowerCase()));
+  }
+
+  function shouldMaskDomainName(rawName, knownSet) {
+    const lower = String(rawName || '').replace(/\.+$/, '').toLowerCase();
+    if (!lower) return false;
+    // Known domains from config/snapshot always win over exclusion rules.
+    if (isKnownDomainName(lower, knownSet)) return true;
+    if (lower.includes('_') || lower.includes('/') || lower.includes('..')) return false;
+    const labels = lower.split('.');
+    if (labels.some((l) => !l || l.startsWith('-') || l.endsWith('-'))) return false;
+    if (/^net\.(?:ipv4|ipv6)(?:\.|$)/.test(lower)) return false;
+    const tld = labels[labels.length - 1];
+    const isPunyTld = /^xn--[a-z0-9-]+$/.test(tld);
+    if (!isPunyTld && !/^[a-z]{2,}$/.test(tld)) return false;
+    if (NON_DOMAIN_EXTS.has(tld)) return false;
+    if (tld === 'sh') return labels.length >= 3;
+    const first = labels[0];
+    if (first === 'com' || first === 'android' || first === 'androidx') {
+      return COMMON_DOMAIN_TLDS.has(tld);
+    }
+    if (first === 'io' || first === 'me' || first === 'org' || first === 'net') {
+      if (ALLOWED_PKG_PREFIXES.some((prefix) => lower.startsWith(prefix) && lower.length > prefix.length)) {
+        return COMMON_DOMAIN_TLDS.has(tld);
+      }
+    }
+    return true;
+  }
+
+  function maskContextHostToken(token, allowSingleLabel) {
+    const s = String(token || '');
+    const arrowIdx = s.search(/->|→/);
+    let body, tail;
+    if (arrowIdx > 0) {
+      body = s.slice(0, arrowIdx);
+      tail = s.slice(arrowIdx);
+    } else {
+      const tailMatch = s.match(/(?:[.,;])+$/);
+      tail = tailMatch ? tailMatch[0] : '';
+      body = tail ? s.slice(0, -tail.length) : s;
+    }
+    // Keep a single label-ending colon in tail; never strip IPv6 '::'.
+    // Plain character checks only (no lookbehind for older WebViews).
+    if (body.endsWith(':') && !body.endsWith('::')) {
+      body = body.slice(0, -1);
+      tail = `:${tail}`;
+    }
+    body = body.replace(/^(['"])(.*)\1$/, '$2');
+    if (!body || !looksLikeEndpointToken(body, allowSingleLabel || arrowIdx > 0)) return s;
+    return `${maskEndpointValue(body)}${tail}`;
+  }
+
+  function maskLogHostSlot(value) {
+    const s = String(value || '');
+    if (!s || isMaskedEndpointFormat(s)) return s;
+    const p = parseHostPortToken(s);
+    if (p && (isValidIpv4(p.host) || expandIpv6(p.host))) return formatMaskedIpParts(p);
     return MASK_TOKEN;
   }
 
-  function looksLikeEndpointToken(token) {
-    const s = String(token || '').replace(/[.,;]+$/, '');
-    if (!s || /^(?:IPv[46]|route|routes|ready)$/i.test(s)) return false;
-    if (/:\d{1,5}$/.test(s) || s.startsWith('[')) return true;
-    if (isValidIpv4(s) || isValidIpv6(s) || /^localhost$/i.test(s)) return true;
-    return /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(s);
+  function maskUrlHosts(text) {
+    return String(text).replace(/(^|[^A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/)([^\s/?#]*)/g, (m, pre, scheme, authority) => {
+      if (!authority) return m;
+      const at = authority.lastIndexOf('@');
+      const authInfo = at >= 0 ? `${MASK_TOKEN}@` : '';
+      const hostPort = at >= 0 ? authority.slice(at + 1) : authority;
+      if (!hostPort) return `${pre}${scheme}${authInfo}`;
+      return `${pre}${scheme}${authInfo}${maskEndpointValue(hostPort)}`;
+    });
   }
 
-  function maskHostPortMatches(text) {
-    let out = text.replace(/(^|[^0-9A-Za-z.])((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})(?![0-9A-Za-z])/g, (m, pre, host, port) => {
-      return isValidIpv4(host) && Number(port) <= 65535 ? `${pre}${MASK_ENDPOINT}` : m;
-    });
-    out = out.replace(/(^|[^0-9A-Za-z])\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?/g, (m, pre, host, port) => {
-      if (!isValidIpv6(host) || (port !== undefined && Number(port) > 65535)) return m;
-      return port !== undefined ? `${pre}${MASK_ENDPOINT}` : `${pre}[${MASK_TOKEN}]`;
-    });
-    out = out.replace(/(^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9.-]{0,252}):(\d{1,5})(?![0-9A-Za-z])/g, (m, pre, host, port) => {
-      if (Number(port) > 65535 || host.endsWith('.') || host.includes('..')) return m;
-      return `${pre}${MASK_ENDPOINT}`;
-    });
-    return out;
+  function isIpv4Netmask(value) {
+    if (!isValidIpv4(value)) return false;
+    const [a, b, c, d] = String(value).split('.').map(Number);
+    const n = ((a << 24) + (b << 16) + (c << 8) + d) >>> 0;
+    const inv = ~n;
+    return (inv & (inv + 1)) === 0;
+  }
+
+  // A colon preceded by a label word containing non-hex letters (src:, dst:, ip6:)
+  // is a label separator rather than part of an IPv6 address.
+  function isLabelColonAt(text, colonIdx) {
+    const minIdx = Math.max(0, colonIdx - 32);
+    let i = colonIdx - 1;
+    while (i >= minIdx) {
+      const ch = text[i];
+      const wordCh = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch === '_';
+      if (!wordCh) break;
+      i--;
+    }
+    for (let k = i + 1; k < colonIdx; k++) {
+      const ch = text[k];
+      if ((ch >= 'g' && ch <= 'z') || (ch >= 'G' && ch <= 'Z')) return true;
+    }
+    return false;
+  }
+
+  // Find the longest valid IPv6 address starting at start, bounded to 48 chars.
+  function matchIpv6PrefixAt(text, start) {
+    const ip6Chars = '0123456789abcdefABCDEF:.';
+    const n = text.length, limit = Math.min(n, start + 48);
+    const colons = [];
+    let j = start;
+    while (j < limit && ip6Chars.includes(text[j])) {
+      if (text[j] === ':' && colons.length < 12) colons.push(j);
+      j++;
+    }
+    let fullIpEnd = j;
+    while (fullIpEnd < limit && (ip6Chars.includes(text[fullIpEnd]) || text[fullIpEnd] === '•')) fullIpEnd++;
+    const restHasBullet = (end) => text.slice(end, fullIpEnd).includes('•');
+    let trimEnd = j;
+    while (trimEnd > start && text[trimEnd - 1] === '.') trimEnd--;
+    const ends = [j];
+    if (trimEnd !== j && trimEnd > start) ends.push(trimEnd);
+    for (let k = colons.length - 1; k >= 0; k--) {
+      if (colons[k] > start && colons[k] < j) ends.push(colons[k]);
+    }
+    for (let i = 0; i < ends.length; i++) {
+      const end = ends[i];
+      if ((i > 0 && end === ends[i - 1]) || restHasBullet(end)) continue;
+      const core = text.slice(start, end);
+      const groups = expandIpv6(core);
+      if (groups) return { end, core, groups };
+    }
+    return null;
+  }
+
+  function legacyMaskIpTokensBounded(text) {
+    const s = String(text || '');
+    if (!s) return s;
+    const n = s.length;
+    const candRe = /[0-9A-Fa-f:]/g;
+    const ipv4Sticky = /\d{1,3}(?:\.\d{1,3}){3}/y;
+    const portSticky = /:\d+/y;
+    let out = '', outPos = 0, scanPos = 0;
+    while (scanPos < n) {
+      candRe.lastIndex = scanPos;
+      const cm = candRe.exec(s);
+      if (!cm) break;
+      const start = cm.index;
+      const prev = start > 0 ? s[start - 1] : '';
+      let end = -1, masked = '';
+      let nextScan = start + 1;
+
+      // Last hex character of a label word right before its label colon (the
+      // 'a:' of via:, 'c:' of src:, '6:' of ip6:): skip past the colon itself so
+      // the label is never treated as the first hex group of an IPv6 address.
+      if (s[start] !== ':' && s[start + 1] === ':' && isLabelColonAt(s, start + 1)) {
+        scanPos = start + 2;
+        continue;
+      }
+
+      // IPv6 first so IPv4-embedded IPv6 masks the whole IPv6 prefix. A single
+      // leading ':' never starts an address ('::' does); after a label colon the
+      // address starts at the next character; after a non-label colon skip the
+      // whole hex group rather than matching a mid-group tail.
+      let ipv6StartOk = false;
+      if (s[start] === ':') {
+        ipv6StartOk = s[start + 1] === ':' && prev !== ':';
+      } else if (!prev) {
+        ipv6StartOk = true;
+      } else if (prev === ':') {
+        ipv6StartOk = isLabelColonAt(s, start - 1);
+        if (!ipv6StartOk) {
+          let g = start;
+          while (g < n) {
+            const ch = s[g];
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) break;
+            g++;
+          }
+          nextScan = Math.max(nextScan, g);
+        }
+      } else {
+        ipv6StartOk = !(prev >= '0' && prev <= '9');
+      }
+      if (ipv6StartOk) {
+        const ip6 = matchIpv6PrefixAt(s, start);
+        if (ip6) {
+          end = ip6.end;
+          masked = formatMaskedIpParts({ raw: ip6.core, host: ip6.core, cidr: '', port: '', zone: '', brackets: false });
+        }
+      }
+
+      // IPv4: valid four octets are masked/kept by their own policy regardless of
+      // port or prefix validity; / followed by dotted IPv4 is handled on both sides.
+      if (end < 0 && s[start] >= '0' && s[start] <= '9') {
+        ipv4Sticky.lastIndex = start;
+        const m = ipv4Sticky.exec(s);
+        if (m) {
+          const ip = m[0];
+          const ipEnd = start + ip.length;
+          if (!isValidIpv4(ip)) {
+            scanPos = ipEnd;
+            continue;
+          }
+          portSticky.lastIndex = ipEnd;
+          const pm = portSticky.exec(s);
+          const portText = pm ? pm[0] : '';
+          const prevIsLetter = Boolean(prev && ((prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z')));
+          const prevBad = Boolean(prev && prev >= '0' && prev <= '9');
+          const nextAfter = ipEnd < n ? s[ipEnd] : '';
+          const nextBad = !portText && Boolean(nextAfter && /[0-9A-Za-z]/.test(nextAfter));
+          if (!prevBad && (!prevIsLetter || portText) && !nextBad) {
+            const keepAsIs = !isPublicIpv4(ip) || (prev === '/' && isIpv4Netmask(ip));
+            masked = (keepAsIs ? ip : maskPublicIpv4Text(ip)) + portText;
+            end = ipEnd + portText.length;
+          } else {
+            // Do not rescan shifted sub-octets inside a rejected IPv4 candidate.
+            scanPos = ipEnd;
+            continue;
+          }
+        }
+      }
+
+      if (end > start) {
+        out += s.slice(outPos, start) + masked;
+        outPos = end;
+        scanPos = end;
+      } else {
+        scanPos = nextScan;
+      }
+    }
+    return out + s.slice(outPos);
+  }
+
+  function formatIpv6CandidateOnly(value) {
+    const s = String(value || '');
+    if (!s) return null;
+    if (isMaskedEndpointFormat(s)) return s;
+    const p = parseHostPortToken(s);
+    if (!p || !expandIpv6(p.host)) return null;
+    if (p.cidr && Number(p.cidr) > 128) return null;
+    return formatMaskedIpParts(p);
+  }
+
+  function formatIpv6WithSuffix(raw) {
+    const direct = formatIpv6CandidateOnly(raw);
+    if (direct !== null) return direct;
+    let end = raw.length;
+    while (end > 0 && raw[end - 1] === '.') end--;
+    let colonEnd = end;
+    if (colonEnd >= 2 && raw[colonEnd - 1] === ':' && raw[colonEnd - 2] !== ':') colonEnd--;
+    if (colonEnd === raw.length || colonEnd === 0) return null;
+    const core = formatIpv6CandidateOnly(raw.slice(0, colonEnd));
+    return core !== null ? core + raw.slice(colonEnd) : null;
+  }
+
+  function maskNormalIpToken(tok) {
+    // Narrow targeted rules first so legacy substring behavior is untouched elsewhere.
+    if (tok.slice(0, 4).toLowerCase() === 'src:') {
+      const rest = formatIpv6WithSuffix(tok.slice(4));
+      if (rest !== null) return tok.slice(0, 4) + rest;
+    } else if (tok.includes(':') || tok.includes('•')) {
+      const pure = formatIpv6WithSuffix(tok);
+      if (pure !== null) return pure;
+    }
+    return legacyMaskIpTokensBounded(tok);
+  }
+
+  function maskBoundedIpToken(tok, maxLen) {
+    if (tok.length <= maxLen) return maskNormalIpToken(tok);
+    // Never return oversized tokens raw: mask pure IP-character runs whole and
+    // split mixed tokens so each bounded IP run keeps normal masking while
+    // oversized runs are masked whole. All steps run in linear time.
+    if (/^[:0-9A-Fa-f.\[\]/%]+$/.test(tok)) return MASK_TOKEN;
+    const runCache = new Map();
+    return tok.split(/([0-9A-Fa-f:.\[\]/%]+)/).map((part, i) => {
+      if (i % 2 === 0 || !part) return part;
+      if (part.length > maxLen) return MASK_TOKEN;
+      const cached = runCache.get(part);
+      if (cached !== undefined) return cached;
+      const masked = maskNormalIpToken(part);
+      runCache.set(part, masked);
+      return masked;
+    }).join('');
+  }
+
+  function maskIpTokensInText(text) {
+    // Split only on non-IP delimiters; bounded tokens keep legacy behavior with linear total cost.
+    return String(text).replace(/[^\s,;=<>"'`()#%]+/g, (tok) => maskBoundedIpToken(tok, 128));
   }
 
   function collectSensitiveLiterals() {
     const values = new Set();
     const generic = new Set(['(none)', 'none', 'default', 'unknown', 'off', 'on', 'ignore']);
-    const add = (value, minLen = 4) => {
+    const addKey = (value) => {
       const s = String(value || '').trim();
-      if (s.length >= minLen && !generic.has(s.toLowerCase()) && !s.startsWith('REPLACE_WITH_')) values.add(s);
+      if (s.length >= 6 && !generic.has(s.toLowerCase()) && !s.startsWith('REPLACE_WITH_')) values.add(s);
     };
-    const addEndpoint = (ep) => {
-      const s = String(ep || '').trim();
-      if (!s || s === '(none)') return;
-      add(endpointHostOf(s), 3);
+    const addSsid = (value) => {
+      const s = String(value ?? '');
+      if (s.trim().length > 0 && s !== '(none)') values.add(s);
     };
     const snap = state.snapshot;
     if (snap) {
-      add(snap.publicKey, 6);
-      (snap.addr4 || []).forEach((a) => add(a.split('/')[0], 4));
-      (snap.addr6 || []).forEach((a) => add(a.split('/')[0], 3));
-      for (const pk of (snap.wgDump && snap.wgDump.peerOrder) || []) add(pk, 6);
-      for (const [pk, p] of Object.entries((snap.wgDump && snap.wgDump.peers) || {})) {
-        add(pk, 6);
-        if (p) addEndpoint(p.endpoint);
-      }
+      addKey(snap.publicKey);
+      for (const pk of (snap.wgDump && snap.wgDump.peerOrder) || []) addKey(pk);
+      for (const [pk] of Object.entries((snap.wgDump && snap.wgDump.peers) || {})) addKey(pk);
       for (const p of (snap.wgShow && snap.wgShow.peers) || []) {
-        if (p) {
-          add(p.publicKey, 6);
-          addEndpoint(p.endpoint);
-        }
+        if (p) addKey(p.publicKey);
       }
-      if (snap.dnsStatus) {
-        add(snap.dnsStatus.dns4, 4);
-        add(snap.dnsStatus.dns6, 3);
-        (snap.dnsStatus.servers || []).forEach((s) => add(s, 4));
-      }
-      if (snap.net) {
-        add(snap.net.wifiSsid, 3);
-        add(snap.net.sim1Name, 3);
-        add(snap.net.sim2Name, 3);
-      }
-      (snap.autoSsids || []).forEach((s) => add(s, 3));
+      if (snap.net) addSsid(snap.net.wifiSsid);
+      (snap.autoSsids || []).forEach(addSsid);
       for (const line of String(snap.conf || '').split('\n')) {
         const m = line.match(/^\s*(PrivateKey|PresharedKey|PublicKey)\s*=\s*(\S+)/i);
-        if (m) add(m[2], 6);
-        const ep = line.match(/^\s*Endpoint\s*=\s*([^\s#]+)/i);
-        if (ep) addEndpoint(ep[1]);
-        const dns = line.match(/^\s*DNS\s*=\s*([^\n#]+)/i);
-        if (dns) dns[1].split(',').forEach((token) => add(token, 4));
+        if (m) addKey(m[2]);
       }
     }
-    if (state.autoDraft && (!snap || !state.autoDraft.iface || state.autoDraft.iface === snap.cur)) {
-      (state.autoDraft.ssids || []).forEach((s) => add(s, 3));
+    if (state.autoDraft && (!snap || !snap.cur || !state.autoDraft.iface || state.autoDraft.iface === snap.cur)) {
+      (state.autoDraft.ssids || []).forEach(addSsid);
     }
-    if (Array.isArray(state.savedWifi)) state.savedWifi.forEach((s) => add(s, 3));
+    if (Array.isArray(state.savedWifi)) state.savedWifi.forEach(addSsid);
     if (state.lastGenKeys) {
-      add(state.lastGenKeys.priv, 6);
-      add(state.lastGenKeys.pub, 6);
+      addKey(state.lastGenKeys.priv);
+      addKey(state.lastGenKeys.pub);
     }
     return [...values].sort((a, b) => b.length - a.length);
   }
 
-  function getSensitiveLiteralRe() {
+  function collectKnownDomains() {
+    const domains = new Set();
+    const addDomainHost = (hostValue) => {
+      const host = String(hostValue || '').trim().replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+      if (!host || /\s/.test(host) || isValidIpv4(host) || isValidIpv6(host)) return;
+      if (!/\p{L}/u.test(host) && !(host.includes('.') && /\d/.test(host))) return;
+      domains.add(host);
+    };
+    const addEndpoint = (ep) => addDomainHost(endpointHostOf(ep));
+    const addDnsToken = (token) => {
+      const clean = String(token || '').trim().replace(/^(['"])(.*)\1$/, '$2');
+      if (!clean) return;
+      addDomainHost(endpointHostOf(clean));
+    };
+    const snap = state.snapshot;
+    if (snap) {
+      for (const p of Object.values((snap.wgDump && snap.wgDump.peers) || {})) {
+        if (p) addEndpoint(p.endpoint);
+      }
+      for (const p of (snap.wgShow && snap.wgShow.peers) || []) {
+        if (p) addEndpoint(p.endpoint);
+      }
+      if (snap.dnsStatus) {
+        addDnsToken(snap.dnsStatus.dns4);
+        addDnsToken(snap.dnsStatus.dns6);
+        (snap.dnsStatus.servers || []).forEach(addDnsToken);
+      }
+      for (const line of String(snap.conf || '').split('\n')) {
+        const ep = line.match(/^\s*Endpoint\s*=\s*([^\s#]+)/i);
+        if (ep) addEndpoint(ep[1]);
+        const dns = line.match(/^\s*DNS\s*=\s*([^\n#]+)/i);
+        if (dns) dns[1].split(',').forEach(addDnsToken);
+      }
+    }
+    return [...domains].sort((a, b) => b.length - a.length);
+  }
+
+  function getRedactionMatchers() {
     const literals = collectSensitiveLiterals();
-    const sig = JSON.stringify(literals);
-    if (sig === literalReCacheKey) return literalReCache;
+    const domains = collectKnownDomains();
+    const sig = JSON.stringify({ literals, domains });
+    if (sig === literalReCacheKey && literalReCache) return literalReCache;
     literalReCacheKey = sig;
-    literalReCache = literals.length ? new RegExp(literals.map(escapeRegExp).join('|'), 'g') : null;
+    const dottedLiterals = literals.filter((s) => s.includes('.') || s.includes('://'));
+    literalReCache = {
+      knownSet: new Set(domains),
+      literalRe: literals.length ? new RegExp(literals.map(escapeRegExp).join('|'), 'g') : null,
+      dottedLiteralRe: dottedLiterals.length ? new RegExp(dottedLiterals.map(escapeRegExp).join('|'), 'g') : null,
+      knownRe: domains.length ? new RegExp(domains.map(escapeRegExp).join('|'), 'giu') : null,
+      domainRe: domains.length
+        ? new RegExp(`((?:^|[^\\p{L}\\p{N}_])[.-]|^|[^\\p{L}\\p{N}_.-])(?:${domains.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_]|[.-][\\p{L}\\p{N}_])`, 'giu')
+        : null
+    };
     return literalReCache;
   }
 
-  function redactWithLiteralRe(input, literalRe) {
+  function replaceLiteralsWithMask(input, re, avoidBullets) {
+    if (!re) return input;
+    const out = input.replace(re, (match, offset, whole) => {
+      const prev = offset > 0 ? whole[offset - 1] : '';
+      const next = whole[offset + match.length] || '';
+      const beforePunct = offset > 1 ? (whole[offset - 2] || '') : '';
+      const afterPunct = next ? (whole[offset + match.length + 1] || '') : '';
+      // '.' and '-' belong to the same word only when another word char follows
+      // them immediately; a sentence period or '->' stays a boundary.
+      const prevPunctJoin = (prev === '.' || prev === '-') && LITERAL_EDGE_RE.test(beforePunct);
+      const nextPunctJoin = (next === '.' || next === '-') && LITERAL_EDGE_RE.test(afterPunct);
+      const prevBad = Boolean((prev && LITERAL_EDGE_RE.test(prev)) || prevPunctJoin);
+      const nextBad = Boolean((next && LITERAL_EDGE_RE.test(next)) || nextPunctJoin);
+      if (prevBad || nextBad || (avoidBullets && (prev === '•' || next === '•'))) return match;
+      return MASK_TOKEN;
+    });
+    re.lastIndex = 0;
+    return out;
+  }
+
+  function redactWithLiteralRe(input, matchers) {
+    const { literalRe, dottedLiteralRe, knownRe, domainRe, knownSet } = matchers || getRedactionMatchers();
     let out = String(input ?? '');
+    // Mask known literals containing '.' or '://' before key/domain/URL/context
+    // rules can rewrite part of them; short literals (e.g. https, com) stay in the
+    // later full literal pass so URL/domain recognition is not disturbed.
+    out = replaceLiteralsWithMask(out, dottedLiteralRe);
+    // Known configured hostnames may contain special characters ('@', '/', '=', ',' etc.);
+    // match them whole before any context/URL/domain rule can split them.
+    out = replaceLiteralsWithMask(out, knownRe, true);
     out = out.replace(/("?\b(?:PrivateKey|PresharedKey|PublicKey|private[_ -]key|public[_ -]key|preshared[-_ ]key)"?\s*[:=]\s*"?)([^"\s,;}]+)"?/gi, (m, pre) => `${pre}${MASK_KEY}`);
     out = out.replace(/(\bkey\s*[:=]\s*"?)([A-Za-z0-9+/=_-]{16,})"?/gi, (m, pre) => `${pre}${MASK_KEY}`);
     out = out.replace(/^(\s*peer\s*:\s*)\S+/gim, (m, pre) => `${pre}${MASK_KEY}`);
     out = out.replace(/\b(peer\s+)([A-Za-z0-9+/]{20,}={0,2})(?![A-Za-z0-9+/=])/gi, (m, pre) => `${pre}${MASK_KEY}`);
     out = out.replace(/(^|[^A-Za-z0-9+/])([A-Za-z0-9+/]{43}={1,2}|[A-Za-z0-9+/]{44})(?![A-Za-z0-9+/=])/g, (m, pre) => `${pre}${MASK_KEY}`);
+    // Fixed log shapes carrying a host column: timestamped reresolve line and
+    // wgksu resolve/apply lines, independent of whether the host is known.
+    out = out.replace(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+:\s*)(\S+)(\s+\S+\s*->\s*\S+\s*)$/gm, (m, pre, host, post) => `${pre}${maskLogHostSlot(host)}${post}`);
+    out = out.replace(/(\bsystem DNS could not resolve endpoint\s+)([^\s;]+)/gi, (m, pre, host) => `${pre}${maskLogHostSlot(host)}`);
+    out = out.replace(/(\bfailed to apply re-resolved endpoint\s+)(\S+)/gi, (m, pre, host) => `${pre}${maskLogHostSlot(host)}`);
+    out = out.replace(/(\[reresolve\]\s+[^\s:]+:\s*)(\S+)(\s+changed\s+\S+\s*->\s*\S+)/g, (m, pre, host, post) => `${pre}${maskLogHostSlot(host)}${post}`);
+    // wg stderr resolver errors (`host:port') and key-length errors: fixed shapes.
+    out = out.replace(/`([^'`\s]+:\d+)'/g, (m, inner) => {
+      if (isMaskedEndpointFormat(inner)) return m;
+      const li = inner.lastIndexOf(':');
+      const hostPart = inner.slice(0, li).replace(/^\[|\]$/g, ''), portPart = inner.slice(li + 1);
+      if (isValidIpv4(hostPart) || isValidIpv6(hostPart)) {
+        return `\`${formatMaskedIpParts({ raw: inner, host: hostPart, port: portPart, cidr: '', zone: '', brackets: inner.startsWith('[') })}'`;
+      }
+      return `\`${MASK_TOKEN}:${portPart}'`;
+    });
+    out = out.replace(/(\bKey is not the correct length or format:\s*`)([^'`]+)(')/g, (m, pre, val, post) => `${pre}${MASK_KEY}${post}`);
 
-    out = maskHostPortMatches(out);
-    out = out.replace(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+:\s*)(\S+)(\s+\S+\s*->\s*\S+\s*)$/gm, (m, pre, host, post) => `${pre}${MASK_ENDPOINT}${post}`);
-    out = out.replace(/(\bEndpoint\s*[:=]\s*)([^\s,;#]+)/gi, (m, pre, value) => `${pre}${maskEndpointValue(value)}`);
-    out = out.replace(/(\bendpoint\s+)([^\s,;()]+)/gi, (m, pre, token) => looksLikeEndpointToken(token) ? `${pre}${maskEndpointValue(token)}` : m);
-    out = out.replace(/(\bresolved\s+)([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?=\s*(?:->|→|:|$))/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
-    out = out.replace(/(\b(?:resolved?|host|hostname)\s*[:=]\s*)([^\s,;()]+)/gi, (m, pre, token) => looksLikeEndpointToken(token) ? `${pre}${MASK_TOKEN}` : m);
+    // Explicit key/domain/IP contexts are token-aware rather than line-wide.
+    out = out.replace(/(\bEndpoint\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;#]+)/gi, (m, pre, token) => `${pre}${maskEndpointValue(token.replace(/^(['"])(.*)\1$/, '$2'))}`);
+    out = out.replace(/(^|[^A-Za-z0-9_.-])(endpoint\s+)([^\s,;()]+)/gi, (m, pre, label, token) => `${pre}${label}${maskContextHostToken(token)}`);
+    out = out.replace(/(\bresolved\s+)([^\s,;()]+)/gi, (m, pre, token) => `${pre}${maskContextHostToken(token)}`);
+    out = out.replace(/(\b(?:resolve|resolved)\s*[:=]\s*)([^\s,;()]+)/gi, (m, pre, token) => `${pre}${maskContextHostToken(token, true)}`);
+    out = out.replace(/(\b(?:host|hostname)\s*[:=]\s*)([^\s,;()]+)/gi, (m, pre, token) => `${pre}${maskContextHostToken(token)}`);
+    out = out.replace(/(\bDNS\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+(?:\s*,\s*[^\s,;]+)*)/gi, (m, pre, value) => {
+      return `${pre}${maskDnsValue(value.replace(/^(['"])(.*)\1$/, '$2'))}`;
+    });
+    out = out.replace(/(\bservers=)([^\s)]+)/gi, (m, pre, value) => {
+      return `${pre}${value.replace(/[^,]+/g, (tok) => maskDnsToken(tok))}`;
+    });
+    out = out.replace(/(\bsearch\s+domains?\s*[:=]\s*)([^\r\n]+)/gi, (m, pre, rest) => {
+      return `${pre}${rest.replace(/[^\s,]+/g, (tok) => maskDnsToken(tok) || MASK_TOKEN)}`;
+    });
 
-    out = out.replace(/(\bDNS\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+(?:\s*,\s*[^\s,;]+)*)/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
-    out = out.replace(/(\bservers=)([^\s)]+)/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
+    // SSID labels cover unknown/historical SSIDs; literal list below covers known SSIDs standalone.
     out = out.replace(/(\bSSID\s*[:=]\s*)([^\r\n]+)/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
-    out = out.replace(/(\((?:Wi-Fi|wifi):\s*)([^)]+)(\))/g, (m, pre, value, post) => `${pre}${MASK_TOKEN}${post}`);
-    out = out.replace(/(\b(?:wifi|wi-fi):\s*)([^\r\n()]+)/gi, (m, pre) => `${pre}${MASK_TOKEN}`);
+    out = out.replace(/(\(\s*(?:wifi|wi-fi)\s*:\s*)(?:[^()\r\n]|\([^()\r\n]*\))*\)/gi, (m, pre) => `${pre}${MASK_TOKEN})`);
+    out = out.replace(/(\b(?:wifi|wi-fi):)(\s*)([^\r\n]+)/gi, (m, label, ws, rest) => {
+      if (rest === MASK_TOKEN || rest.startsWith(`${MASK_TOKEN})`)) return m;
+      return `${label}${ws}${MASK_TOKEN}`;
+    });
     out = out.replace(/Wi-Fi「[^」]*」/g, `Wi-Fi「${MASK_TOKEN}」`).replace(/Wi-Fi «[^»]*»/g, `Wi-Fi «${MASK_TOKEN}»`);
 
-    if (literalRe) {
-      out = out.replace(literalRe, (match, offset, whole) => {
-        const prev = offset > 0 ? whole[offset - 1] : '';
-        const next = whole[offset + match.length] || '';
-        if (/[A-Za-z0-9]/.test(match[0]) && prev && /[A-Za-z0-9]/.test(prev)) return match;
-        if (/[A-Za-z0-9]/.test(match[match.length - 1]) && next && /[A-Za-z0-9]/.test(next)) return match;
-        return MASK_TOKEN;
-      });
-      literalRe.lastIndex = 0;
-    }
+    out = maskUrlHosts(out);
+    if (domainRe) out = out.replace(domainRe, (m, pre) => `${pre}${MASK_TOKEN}`);
 
-    out = out.replace(/(^|[^0-9A-Za-z.])((?:\d{1,3}\.){3}\d{1,3})(?![0-9A-Za-z])/g, (m, pre, ip) => isValidIpv4(ip) ? `${pre}${MASK_IP4}` : m);
-    out = out.replace(/(^|[^0-9A-Za-z:])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4})+)(?![0-9A-Za-z:])/g, (m, pre, ip) => isValidIpv6(ip) ? `${pre}${MASK_IP6}` : m);
-    out = out.replace(/(•{4,}):(\d{1,5})(?![0-9A-Za-z])/g, MASK_ENDPOINT);
+    // Generic dotted names, with explicit exclusions for files, packages, sysctl and paths.
+    out = out.replace(/(^|[^A-Za-z0-9_.-])((?:[A-Za-z0-9-]+\.)+(?:[A-Za-z]{2,}|xn--[A-Za-z0-9-]+))(?![A-Za-z0-9_]|[.-][A-Za-z0-9_-])/gi, (m, pre, name) => {
+      if (pre.endsWith('/')) return m;
+      return shouldMaskDomainName(name, knownSet) ? `${pre}${MASK_TOKEN}` : m;
+    });
+
+    out = replaceLiteralsWithMask(out, literalRe);
+
+    out = maskIpTokensInText(out);
     return out;
   }
 
   function createTextRedactor() {
-    const literalRe = getSensitiveLiteralRe();
-    return (text) => redactWithLiteralRe(text, literalRe);
+    const matchers = getRedactionMatchers();
+    return (text) => redactWithLiteralRe(text, matchers);
   }
 
   function redactText(text) {
-    return redactWithLiteralRe(text, getSensitiveLiteralRe());
+    return redactWithLiteralRe(text, getRedactionMatchers());
   }
 
   function safeCommandDetail(text) {
@@ -1878,23 +2473,40 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   function createConfigLineRedactor() {
     const redact = createTextRedactor();
+    const knownKeys = {
+      privatekey: 'PrivateKey',
+      presharedkey: 'PresharedKey',
+      publickey: 'PublicKey',
+      endpoint: 'Endpoint',
+      address: 'Address',
+      dns: 'DNS',
+      listenport: 'ListenPort',
+      allowedips: 'AllowedIPs'
+    };
     return (line) => {
       const tr = line.trim();
       if (!tr || tr.startsWith('#') || /^\[.+\]$/.test(tr)) return redact(line);
       const eq = line.indexOf('=');
-      if (eq <= 0) return redact(line);
-      const k = line.slice(0, eq), rawV = line.slice(eq + 1), v = rawV.trim();
+      const hashPos = line.indexOf('#');
+      if (eq <= 0 || (hashPos >= 0 && hashPos < eq)) return redact(line);
+      const k = line.slice(0, eq), rawV = line.slice(eq + 1);
       const key = k.trim().toLowerCase();
+      const keyMatch = Object.prototype.hasOwnProperty.call(knownKeys, key) ? k.match(/^([ \t]*)([A-Za-z]+)([ \t]*)$/) : null;
+      if (!keyMatch) return redact(line);
+      const safeKey = `${keyMatch[1]}${keyMatch[2]}${keyMatch[3]}`;
       const space = rawV.startsWith(' ') || rawV.startsWith('\t') ? ' ' : '';
+      const hashIdx = rawV.indexOf('#');
+      const v = (hashIdx >= 0 ? rawV.slice(0, hashIdx) : rawV).trim();
+      const comment = hashIdx >= 0 ? redact(rawV.slice(hashIdx)) : '';
+      const commentSuffix = hashIdx >= 0 ? (v ? ' ' : '') + comment : '';
       let masked;
-      if (key === 'privatekey' || key === 'presharedkey' || key === 'publickey') masked = MASK_KEY;
+      if (key === 'privatekey' || key === 'presharedkey' || key === 'publickey') masked = v ? MASK_KEY : '';
       else if (key === 'endpoint') masked = maskEndpointValue(v);
-      else if (key === 'address') masked = v.split(',').map((s) => s.trim()).filter(Boolean).map(maskIpValue).join(', ');
+      else if (key === 'address') masked = v.split(',').map((x) => x.trim()).filter(Boolean).map(maskIpValue).join(', ');
       else if (key === 'dns') masked = maskDnsValue(v);
-      else if (key === 'listenport') masked = MASK_PORT;
-      else if (key === 'allowedips') masked = maskAllowedIpsValue(v);
-      else return redact(line);
-      return `${k}=${space}${masked}`;
+      else if (key === 'listenport') masked = /^\d+$/.test(v) ? v : redact(v);
+      else masked = maskAllowedIpsValue(v);
+      return `${safeKey}=${space}${masked}${commentSuffix}`;
     };
   }
 
@@ -1938,46 +2550,71 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     }
   }
 
+  function updateRevealCountdown() {
+    const tempBtn = document.getElementById('tempRevealBtn');
+    const cd = document.getElementById('tempRevealCountdown');
+    if (!tempBtn || !cd) return;
+    const now = Date.now();
+    const tempActive = Boolean(state.redact && state.revealScope && state.revealUntil > now);
+    const scope = scopeForCurrentTab();
+    const scopeRevealed = Boolean(state.redact && isScopeRevealed(scope));
+    const editingHere = state.tab === 'config' && state.editing;
+    const remaining = tempActive ? Math.max(1, Math.ceil((state.revealUntil - now) / 1000)) : 0;
+    const showCd = Boolean(tempActive && !editingHere);
+    cd.hidden = !showCd;
+    if (showCd) {
+      const txt = `${remaining}s`;
+      if (cd.textContent !== txt) cd.textContent = txt;
+    } else if (cd.textContent) {
+      cd.textContent = '';
+    }
+    let label;
+    if (editingHere) label = t('btnEditing');
+    else if (!state.redact) label = `${t('redactBadgeOff')} · ${t('redactTempDisabledHint')}`;
+    else if (scopeRevealed) label = `${t('btnHideNow')} (${remaining}s)`;
+    else label = t('btnTempReveal');
+    if (tempBtn.getAttribute('aria-label') !== label) tempBtn.setAttribute('aria-label', label);
+  }
+
   function syncPrivacyUi() {
     const settingsToggle = document.getElementById('redactionToggle');
     if (!settingsToggle) return;
     const now = Date.now();
     const tempActive = Boolean(state.redact && state.revealScope && state.revealUntil > now);
+    const mode = tempActive ? 'temp' : (state.redact ? 'masked' : 'unmasked');
     const prefDesc = state.redact ? t('redactOnDesc') : t('redactOffDesc');
     const desc = tempActive ? t('redactTempDesc') : prefDesc;
     settingsToggle.checked = state.redact;
     settingsToggle.setAttribute('aria-checked', String(state.redact));
     settingsToggle.title = prefDesc;
-    document.getElementById('redactionDescription').textContent = desc;
-    document.getElementById('redactSettingHint').textContent = prefDesc;
+    const descEl = document.getElementById('redactionDescription');
+    if (descEl.textContent !== desc) descEl.textContent = desc;
+    const hintEl = document.getElementById('redactSettingHint');
+    if (hintEl.textContent !== prefDesc) hintEl.textContent = prefDesc;
     const offNotice = document.getElementById('redactOffNotice');
     offNotice.textContent = t('redactOffWarning');
     offNotice.style.display = state.redact ? 'none' : '';
-    document.getElementById('privacyStrip').dataset.state = tempActive ? 'temp' : (state.redact ? 'masked' : 'unmasked');
-    document.documentElement.dataset.redaction = tempActive ? 'temp' : (state.redact ? 'masked' : 'unmasked');
+    document.documentElement.dataset.redaction = mode;
 
+    // Polite live status announces mode transitions only, not every second.
     const badge = document.getElementById('redactionStatusText');
-    badge.className = state.redact && !tempActive ? 'tag green' : 'tag amber';
-    badge.textContent = tempActive ? t('redactBadgeTemp') : (state.redact ? t('redactBadgeOn') : t('redactBadgeOff'));
+    const badgeText = tempActive ? t('redactBadgeTemp') : (state.redact ? t('redactBadgeOn') : t('redactBadgeOff'));
+    if (badge.textContent !== badgeText) badge.textContent = badgeText;
 
     const tempBtn = document.getElementById('tempRevealBtn');
     const scope = scopeForCurrentTab();
     const editingHere = state.tab === 'config' && state.editing;
-    tempBtn.disabled = !state.redact || editingHere;
-    if (editingHere) {
-      tempBtn.textContent = t('btnEditing');
-      tempBtn.title = t('editorRealNote');
-    } else if (!state.redact) {
-      tempBtn.textContent = t('btnTempReveal');
-      tempBtn.title = t('redactTempDisabledHint');
-    } else if (tempActive && state.revealScope === scope) {
-      tempBtn.textContent = t('btnHideNow');
-      tempBtn.title = t('redactTempDesc');
-    } else {
-      tempBtn.textContent = t('btnTempReveal');
-      tempBtn.title = t('redactOnDesc');
+    const scopeRevealed = Boolean(state.redact && isScopeRevealed(scope));
+    tempBtn.dataset.state = mode;
+    const iconWrap = tempBtn.querySelector('.privacy-icon');
+    if (iconWrap && iconWrap.dataset.icon !== mode) {
+      iconWrap.dataset.icon = mode;
+      iconWrap.innerHTML = PRIVACY_ICON_SVGS[mode];
     }
-    tempBtn.setAttribute('aria-pressed', String(Boolean(state.redact && tempActive && state.revealScope === scope)));
+    tempBtn.disabled = !state.redact || editingHere;
+    tempBtn.title = editingHere ? t('editorRealNote') : (!state.redact ? t('redactTempDisabledHint') : (scopeRevealed ? t('redactTempDesc') : t('redactOnDesc')));
+    tempBtn.setAttribute('aria-pressed', String(Boolean(scopeRevealed && !editingHere)));
+    updateRevealCountdown();
     syncSecretToggleUi();
   }
 
@@ -2008,17 +2645,42 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   }
 
   function clearInactiveSensitiveContainers() {
-    if (state.tab !== 'overview') document.getElementById('overviewBody').innerHTML = '';
-    if (state.tab !== 'auto') document.getElementById('autoBody').innerHTML = '';
-    if (state.tab !== 'config' || state.editing) document.getElementById('configView').innerHTML = '';
-    if (state.tab !== 'logs' || state.logTab !== 'diag') document.getElementById('logPanelDiag').innerHTML = '';
-    if (state.tab !== 'logs' || state.logTab !== 'runtime') document.getElementById('runtimeLogBox').innerHTML = '';
-    if (state.tab !== 'logs' || state.logTab !== 'dns') document.getElementById('dnsLogBox').innerHTML = '';
+    if (state.tab !== 'overview') {
+      document.getElementById('overviewBody').innerHTML = '';
+      state.cache.overview = '';
+      state.cache.overviewStruct = '';
+    }
+    if (state.tab !== 'auto') {
+      document.getElementById('autoBody').innerHTML = '';
+      state.cache.auto = '';
+    }
+    if (state.tab !== 'config' || state.editing) {
+      document.getElementById('configView').innerHTML = '';
+      state.cache.config = '';
+    }
+    if (state.tab !== 'logs' || state.logTab !== 'diag') {
+      document.getElementById('logPanelDiag').innerHTML = '';
+      state.cache.diag = '';
+    }
+    if (state.tab !== 'logs' || state.logTab !== 'runtime') {
+      document.getElementById('runtimeLogBox').innerHTML = '';
+      state.cache.runtimeLog = '';
+    }
+    if (state.tab !== 'logs' || state.logTab !== 'dns') {
+      document.getElementById('dnsLogBox').innerHTML = '';
+      state.cache.dnsLog = '';
+    }
+  }
+
+  function stopRevealTimers() {
+    clearTimeout(revealTimer);
+    clearInterval(revealTickTimer);
+    revealTimer = null;
+    revealTickTimer = null;
   }
 
   function clearTemporaryReveal(refresh = true) {
-    clearTimeout(revealTimer);
-    revealTimer = null;
+    stopRevealTimers();
     state.revealScope = '';
     state.revealUntil = 0;
     if (refresh) refreshPrivacyViews();
@@ -2027,15 +2689,20 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   function startTemporaryReveal(scope) {
     if (!state.redact || !scope) return;
-    clearTimeout(revealTimer);
+    stopRevealTimers();
     state.revealScope = scope;
     state.revealUntil = Date.now() + REVEAL_TTL_MS;
     revealTimer = setTimeout(() => {
       revealTimer = null;
+      clearInterval(revealTickTimer);
+      revealTickTimer = null;
       state.revealScope = '';
       state.revealUntil = 0;
       refreshPrivacyViews();
     }, REVEAL_TTL_MS + 25);
+    revealTickTimer = setInterval(() => {
+      if (state.revealScope && state.revealUntil > Date.now()) updateRevealCountdown();
+    }, 250);
     refreshPrivacyViews();
   }
 
@@ -2056,8 +2723,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     // Fail closed: turning masking off only takes effect when localStorage can
     // store and return the explicit off value.
     state.redact = wantOn || !storageOk;
-    clearTimeout(revealTimer);
-    revealTimer = null;
+    stopRevealTimers();
     state.revealScope = '';
     state.revealUntil = 0;
     refreshPrivacyViews();
@@ -2460,6 +3126,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       lastFullSyncAt = Date.now();
 
       const prevConf = state.snapshot && state.snapshot.cur === cur ? state.snapshot.conf : '';
+      // An editor read may omit CONF entirely; never replace a valid model
+      // with '' merely because editing ended while the request was in flight.
+      const hasConfSection = Object.prototype.hasOwnProperty.call(sec, 'CONF');
       state.snapshot = {
         cur, isUp,
         mtu: mtuMatch ? mtuMatch[1] : '',
@@ -2473,7 +3142,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         rule4Ok: hasPref1MainRule(sec.RULE4 || ''),
         rule6Ok: hasPref1MainRule(sec.RULE6 || ''),
         rawRule4: sec.RULE4 || '', rawRule6: sec.RULE6 || '',
-        conf: state.editing ? prevConf : (sec.CONF || ''),
+        conf: hasConfSection && !state.editing ? (sec.CONF || '') : prevConf,
         autoStart: kv.AUTO_START !== '0',
         stayAwake: kv.STAY_AWAKE === '1',
         reresolveEnabled: kv.RERESOLVE_ENABLED !== '0',
@@ -2563,8 +3232,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       return `${t('netWifi')} · ${ssid}`;
     }
     if (net.transport === 'mobile') {
-      if (net.simSlot === 'sim1') return `${t('netMobile')} · ${net.sim1Name ? `${t('sim1Label')} (${reveal ? net.sim1Name : MASK_TOKEN})` : t('sim1Label')}`;
-      if (net.simSlot === 'sim2') return `${t('netMobile')} · ${net.sim2Name ? `${t('sim2Label')} (${reveal ? net.sim2Name : MASK_TOKEN})` : t('sim2Label')}`;
+      if (net.simSlot === 'sim1') return `${t('netMobile')} · ${net.sim1Name ? `${t('sim1Label')} (${net.sim1Name})` : t('sim1Label')}`;
+      if (net.simSlot === 'sim2') return `${t('netMobile')} · ${net.sim2Name ? `${t('sim2Label')} (${net.sim2Name})` : t('sim2Label')}`;
       return t('netMobile');
     }
     if (net.transport === 'other') return t('netOther');
@@ -2666,7 +3335,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     if (!dnsInfo.targets.length) return `<span class="mono">${esc(reveal ? dnsInfo.text : redactText(dnsInfo.text))}</span>`;
     const wrapAttr = reveal ? '' : ' class="mono mask-nowrap"';
     if (dnsInfo.targets.length === 1) return `<span${wrapAttr}>${esc(reveal ? dnsInfo.targets[0] : maskIpValue(dnsInfo.targets[0]))}</span>`;
-    return `<span class="mono" style="display:flex;flex-direction:column;align-items:flex-end;line-height:1.35">${dnsInfo.targets.map((ip) => `<span${wrapAttr}>${esc(reveal ? ip : maskIpValue(ip))}</span>`).join('')}</span>`;
+    return `<span class="mono dns-stack">${dnsInfo.targets.map((ip) => `<span${wrapAttr}>${esc(reveal ? ip : maskIpValue(ip))}</span>`).join('')}</span>`;
   }
 
   function autoBlockReason(snap, reveal = false) {
@@ -2687,11 +3356,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       }
     } else if (net.transport === 'mobile') {
       if (net.simSlot === 'sim1' && snap.mobileSim1 === 'off') {
-        const simLabel = net.sim1Name ? `${t('sim1Label')} (${reveal ? net.sim1Name : MASK_TOKEN})` : t('sim1Label');
+        const simLabel = net.sim1Name ? `${t('sim1Label')} (${net.sim1Name})` : t('sim1Label');
         return t('autoBlockedSim', { sim: simLabel });
       }
       if (net.simSlot === 'sim2' && snap.mobileSim2 === 'off') {
-        const simLabel = net.sim2Name ? `${t('sim2Label')} (${reveal ? net.sim2Name : MASK_TOKEN})` : t('sim2Label');
+        const simLabel = net.sim2Name ? `${t('sim2Label')} (${net.sim2Name})` : t('sim2Label');
         return t('autoBlockedSim', { sim: simLabel });
       }
     }
@@ -2752,7 +3421,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     const busy = state.busyAction;
     const overviewRevealed = isScopeRevealed('overview');
     const metaParts = [];
-    if (snap.isUp && snap.listenPort) metaParts.push(`${t('listenPortLabel')} :${overviewRevealed ? snap.listenPort : MASK_PORT}`);
+    if (snap.isUp && snap.listenPort) metaParts.push(`${t('listenPortLabel')} :${snap.listenPort}`);
     if (snap.isUp && snap.mtu) metaParts.push(`${t('mtuLabel')} ${snap.mtu}`);
     if (!metaParts.length) metaParts.push(formatCurrentNetText(snap.net, overviewRevealed));
 
@@ -2867,14 +3536,14 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         <div class="sec-head"><span class="sec-title">${esc(t('networkSection'))}</span></div>
         <div class="sheet">
           <div class="cell ${snap.addr4.length ? 'clickable' : ''}" ${snap.addr4.length ? 'data-copy-kind="addr4" data-index="0" role="button" tabindex="0"' : ''}>
-            <span class="cell-label muted">${esc(t('ipv4Label'))}</span>
+            <span class="cell-label muted label-nowrap">${esc(t('ipv4Label'))}</span>
             <span class="cell-val">
               <span class="mono">${esc(v4Text)}</span>
               <span class="tag ${v4.cls}">${esc(v4.text)}</span>
             </span>
           </div>
           <div class="cell ${snap.addr6.length ? 'clickable' : ''}" ${snap.addr6.length ? 'data-copy-kind="addr6" data-index="0" role="button" tabindex="0"' : ''}>
-            <span class="cell-label muted">${esc(t('ipv6Label'))}</span>
+            <span class="cell-label muted label-nowrap">${esc(t('ipv6Label'))}</span>
             <span class="cell-val">
               <span class="mono">${esc(v6Text)}</span>
               <span class="tag ${v6.cls}">${esc(v6.text)}</span>
@@ -2907,7 +3576,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
         return `<div class="sheet">
           <div class="cell clickable" data-copy-kind="peerKey" data-index="${idx}" role="button" tabindex="0">
-            <span class="cell-label mono" style="display:inline-flex;align-items:center;gap:7px;min-width:0">
+            <span class="cell-label mono peer-key-label">
               <span id="peerDot_${idx}" class="status-dot ${hs.state === 'active' ? 'on' : (hs.state === 'idle' ? 'amber' : '')}"></span>
               <span class="peer-key-text">${esc(overviewRevealed ? p.publicKey : MASK_KEY)}</span>
             </span>
@@ -2968,8 +3637,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     })[d.wifiMode] || 'wifiHintIgnore';
     const curSsid = net.transport === 'wifi' ? net.wifiSsid : '';
     const canQuickAddCur = Boolean(curSsid) && !d.ssids.includes(curSsid);
-    const sim1Title = net.sim1Name ? `${t('sim1Label')} · ${autoRevealed ? net.sim1Name : MASK_TOKEN}` : t('sim1Label');
-    const sim2Title = net.sim2Name ? `${t('sim2Label')} · ${autoRevealed ? net.sim2Name : MASK_TOKEN}` : t('sim2Label');
+    const sim1Title = net.sim1Name ? `${t('sim1Label')} · ${net.sim1Name}` : t('sim1Label');
+    const sim2Title = net.sim2Name ? `${t('sim2Label')} · ${net.sim2Name}` : t('sim2Label');
 
     const sig = JSON.stringify({
       cur: snap.cur, net, d,
@@ -2985,11 +3654,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     if (d.wifiMode === 'exclude' || d.wifiMode === 'include') {
       const savedPicks = Array.isArray(state.savedWifi)
         ? (state.savedWifi.length
-            ? `<div class="chip-list" style="margin-top:8px">${state.savedWifi.slice(0, 20).map((s, idx) => {
+            ? `<div class="chip-list">${state.savedWifi.slice(0, 20).map((s, idx) => {
                 const added = d.ssids.includes(s);
                 return `<button class="pick-chip ${added ? 'added' : ''}" type="button" data-pick-ssid="${idx}" ${added ? 'disabled' : ''}>${added ? '✓' : '+'} ${esc(autoRevealed ? s : MASK_TOKEN)}</button>`;
               }).join('')}</div>`
-            : `<div class="cell-sub" style="margin-top:6px">${esc(t('wifiNoSaved'))}</div>`)
+            : `<div class="cell-sub">${esc(t('wifiNoSaved'))}</div>`)
         : '';
 
       savedBlock = `
@@ -3001,7 +3670,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
             <input id="ssidInput" class="input" type="text" placeholder="${esc(t('wifiSsidPlaceholder'))}" aria-label="${esc(t('wifiSsidPlaceholder'))}" autocomplete="off" spellcheck="false">
             <button id="addSsidBtn" class="btn btn-secondary btn-sm" type="button">${esc(t('btnAdd'))}</button>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <div class="chip-actions-row">
             ${canQuickAddCur ? `<button class="pick-chip" type="button" data-pick-current="1">${esc(t('wifiAddCurrent', { ssid: autoRevealed ? curSsid : MASK_TOKEN }))}</button>` : ''}
             <button id="loadSavedWifiBtn" class="pick-chip" type="button" ${state.savedWifiLoading ? 'disabled' : ''}>${esc(state.savedWifiLoading ? t('loading') : t('wifiLoadSaved'))}</button>
           </div>
@@ -3010,7 +3679,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     }
 
     el.innerHTML = `
-      <div class="sec-head" style="margin-top:2px">
+      <div class="sec-head flush">
         <span class="sec-title">${esc(t('autoTitle'))}</span>
         <span class="sec-meta">${esc(snap.cur)}</span>
       </div>
@@ -3051,7 +3720,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         <div class="sec-head"><span class="sec-title">${esc(t('simRuleSection'))}</span></div>
         <div class="sheet">
           <div class="cell stack">
-            <div style="display:flex;align-items:center;justify-content:space-between">
+            <div class="stack-row-head">
               <span class="cell-label">${esc(sim1Title)}</span>
               ${net.transport === 'mobile' && net.simSlot === 'sim1' ? `<span class="tag green">${esc(t('activeBadge'))}</span>` : ''}
             </div>
@@ -3062,7 +3731,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
             </div>
           </div>
           <div class="cell stack">
-            <div style="display:flex;align-items:center;justify-content:space-between">
+            <div class="stack-row-head">
               <span class="cell-label">${esc(sim2Title)}</span>
               ${net.transport === 'mobile' && net.simSlot === 'sim2' ? `<span class="tag green">${esc(t('activeBadge'))}</span>` : ''}
             </div>
@@ -3076,7 +3745,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         </div>
       </div>
 
-      <div style="margin-top:12px">
+      <div class="section-actions">
         <div class="btn-grid-1">
           <button id="saveAutoBtn" class="btn btn-primary" type="button">${esc(t('btnSaveAuto'))}</button>
         </div>
@@ -3107,7 +3776,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
           </label>
         </div>
         <div class="cell stack">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:14px">
+          <div class="stack-row-head">
             <div class="cell-left">
               <div class="cell-label">${esc(t('autoReresolve'))}</div>
               <div class="cell-sub">${esc(t('autoReresolveHint'))}</div>
@@ -3149,16 +3818,36 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   function renderConfig() {
     const snap = state.snapshot;
-    const has = Boolean(snap && snap.cur);
-    document.getElementById('configFileTitle').textContent = has ? `${snap.cur}.conf` : t('configTitle');
-    document.getElementById('editConfigBtn').disabled = !has;
+    const has = Boolean(snap && snap.cur && snap.cur === state.currentIface);
+    const normalize = (v) => String(v || '').replace(/\r\n?/g, '\n');
+    const draftEntry = state.currentIface ? state.editorDrafts.get(state.currentIface) : null;
+    document.getElementById('configFileTitle').textContent = state.currentIface ? `${state.currentIface}.conf` : t('configTitle');
+    document.getElementById('editConfigBtn').disabled = !has || state.savingConfig;
     document.getElementById('copyConfigBtn').disabled = !has;
     document.getElementById('deleteConfigBtn').disabled = !has;
     document.getElementById('toggleSecretBtn').style.display = has && !state.editing ? '' : 'none';
-    document.getElementById('editorModeBanner').textContent = t('editorRealNote');
+    const hasDraft = Boolean(draftEntry);
+    const session = state.editSession;
+    const conflict = Boolean(
+      (state.editing && session && snap && normalize(snap.conf) !== normalize(session.baseConf)) ||
+      (!state.editing && draftEntry && snap && normalize(snap.conf) !== normalize(draftEntry.baseConf))
+    );
+    document.getElementById('editConfigBtn').textContent = hasDraft && !state.editing ? t('btnContinueEdit') : t('btnEdit');
+    document.getElementById('editorModeBanner').textContent = conflict && state.editing
+      ? t('editorConflictNote')
+      : (state.editing && session && session.fromDraft ? t('editorDraftNote') : t('editorRealNote'));
+    document.getElementById('configEditor').readOnly = Boolean(state.savingConfig);
+    const editTargetReady = Boolean(
+      state.editing && session && has && session.iface === state.currentIface && snap.cur === session.iface
+    );
+    document.getElementById('saveConfigBtn').disabled = !editTargetReady || state.savingConfig;
+    document.getElementById('saveRestartBtn').disabled = !editTargetReady || state.savingConfig;
     const configRevealed = isScopeRevealed('config');
     const previewBanner = document.getElementById('configPreviewBanner');
-    if (configRevealed) {
+    if (conflict && draftEntry && !state.editing) {
+      previewBanner.className = 'notice warn privacy-note';
+      previewBanner.textContent = t('editorConflictNote');
+    } else if (configRevealed) {
       const temp = Boolean(state.redact && state.revealScope === 'config' && state.revealUntil > Date.now());
       previewBanner.className = 'notice warn privacy-note';
       previewBanner.textContent = temp ? t('previewTempNote') : t('previewUnmaskedNote');
@@ -3236,7 +3925,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         const rule4 = snap.rawRule4 || '-';
         const rule6 = snap.rawRule6 || '-';
         document.getElementById('logPanelDiag').innerHTML = `
-        <div class="sec-head" style="margin-top:0"><span class="sec-title">${esc(t('diagPolicySection'))}</span></div>
+        <div class="sec-head flush"><span class="sec-title">${esc(t('diagPolicySection'))}</span></div>
         <div class="sheet">
           <div class="cell">
             <span class="cell-label muted">${esc(t('currentNetLabel'))}</span>
@@ -3257,7 +3946,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
               <span class="tag ${dnsInfo.cls}">${esc(dnsInfo.tag)}</span>
             </span>
           </div>
-          <div class="sheet-pad" style="border-top:1px solid var(--sep)">
+          <div class="sheet-footer">
             <div class="btn-grid-2">
               <button class="btn btn-secondary" type="button" data-repair="1" ${snap.cur ? '' : 'disabled'}>${esc(t('btnRepairRoutes'))}</button>
               <button class="btn btn-primary" type="button" data-copy-diag="1">${esc(t('btnCopyDiag'))}</button>
@@ -3326,9 +4015,13 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   // --- Actions ---
   function switchTab(name) {
-    if (!['overview', 'auto', 'config', 'logs'].includes(name) || state.tab === name) return;
-    if (state.revealScope) clearTemporaryReveal(true);
+    if (!['overview', 'auto', 'config', 'logs'].includes(name)) return;
+    if (state.tab === name) { syncPrivacyUi(); return; }
+    // Keep dirty edits in memory only, remove plaintext from the hidden editor
+    // DOM and return to a masked preview. The header button is resynced below.
+    if (state.tab === 'config' && state.editing) suspendEdit();
     state.tab = name;
+    clearTemporaryReveal(false);
     document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${name}`));
     document.querySelectorAll('[data-tab]').forEach((b) => {
       const act = b.dataset.tab === name;
@@ -3336,7 +4029,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       b.setAttribute('aria-selected', String(act));
     });
     if (state.snapshot) renderActiveTab();
+    clearInactiveSensitiveContainers();
     renderKeyResult();
+    syncPrivacyUi();
     if ((name === 'auto' || name === 'logs') && Date.now() - lastFullSyncAt > 12000 && !inFlight && !state.busyAction) {
       refreshSnapshot(false);
     }
@@ -3344,8 +4039,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   function switchLogTab(sub) {
     if (!['diag', 'runtime', 'dns'].includes(sub)) return;
-    if (state.logTab !== sub && state.revealScope) clearTemporaryReveal(true);
+    const changed = state.logTab !== sub;
     state.logTab = sub;
+    if (changed) clearTemporaryReveal(false);
     document.querySelectorAll('#logSubTabs .seg-btn').forEach((b) => {
       const act = b.dataset.logtab === sub;
       b.classList.toggle('active', act);
@@ -3355,7 +4051,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     document.getElementById('logPanelRuntime').style.display = sub === 'runtime' ? '' : 'none';
     document.getElementById('logPanelDns').style.display = sub === 'dns' ? '' : 'none';
     if (state.snapshot) renderLogs();
+    clearInactiveSensitiveContainers();
     renderKeyResult();
+    syncPrivacyUi();
   }
 
   async function writeFileSafe(path, content) {
@@ -3412,6 +4110,10 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       const errDetail = (r.stderr || r.stdout || String(r.errno)).trim();
       const safeDetail = safeCommandDetail(errDetail);
       if (r.stderr === 'TIMEOUT') toast(t('commandTimedOut'), true);
+      else if (action === 'start' && r.errno === 3) {
+        const stderrText = String(r.stderr || '').trim();
+        toast(stderrText ? safeCommandDetail(stderrText) : t('startPartialRestoreFallback'));
+      }
       else if (r.errno === 2 && safeDetail) toast(safeDetail, true);
       else if (r.errno !== 0) toast(t('actionFailed') + safeDetail, true);
       else toast(t(action === 'start' ? 'startedToast' : (action === 'stop' ? 'stoppedToast' : 'restartedToast'), { name: iface }));
@@ -3485,7 +4187,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   }
 
   function startEdit() {
-    if (!state.snapshot || !state.snapshot.cur) return;
+    if (state.savingConfig || !state.snapshot || !state.snapshot.cur || state.snapshot.cur !== state.currentIface) return;
     clearTimeout(editorDebounce);
     editorDebounce = null;
     if (state.revealScope) clearTemporaryReveal(true);
@@ -3494,65 +4196,117 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       try { document.getElementById('configEditor').focus({ preventScroll: true }); } catch { document.getElementById('configEditor').focus(); }
       return;
     }
+    const draft = state.editorDrafts.get(state.currentIface) || null;
+    const baseConf = draft
+      ? draft.baseConf
+      : String(state.snapshot.conf || '').replace(/\r\n?/g, '\n');
     state.editing = true;
+    state.editSession = {
+      iface: state.currentIface,
+      baseConf,
+      fromDraft: Boolean(draft)
+    };
     const ed = document.getElementById('configEditor');
-    // Always populate from the raw model, never from the preview DOM.
-    ed.value = String(state.snapshot.conf || '').replace(/\r\n?/g, '\n');
+    // Populate from the raw model or an explicitly resumed memory-only draft,
+    // never from the preview DOM.
+    ed.value = draft ? draft.value : String(state.snapshot.conf || '').replace(/\r\n?/g, '\n');
+    ed.readOnly = false;
     document.getElementById('configViewWrap').style.display = 'none';
     document.getElementById('configEditWrap').style.display = '';
     updateValidation();
     try { ed.focus({ preventScroll: true }); } catch { ed.focus(); }
     if (typeof ed.setSelectionRange === 'function') ed.setSelectionRange(0, 0);
     ed.scrollTop = 0;
+    clearInactiveSensitiveContainers();
+    syncPrivacyUi();
   }
 
-  function cancelEdit() {
+  function leaveEditMode(preserveDraft) {
     clearTimeout(editorDebounce);
     editorDebounce = null;
+    const ed = document.getElementById('configEditor');
+    const session = state.editSession;
+    if (state.editing) {
+      const draftIface = session && session.iface ? session.iface : (state.snapshot && state.snapshot.cur ? state.snapshot.cur : state.currentIface);
+      const value = String(ed.value || '').replace(/\r\n?/g, '\n');
+      const baseConf = session ? session.baseConf : String(state.snapshot ? state.snapshot.conf : '').replace(/\r\n?/g, '\n');
+      if (preserveDraft && draftIface && value !== baseConf) state.editorDrafts.set(draftIface, { value, baseConf });
+      else if (draftIface) state.editorDrafts.delete(draftIface);
+    }
     state.editing = false;
+    state.editSession = null;
     document.getElementById('configViewWrap').style.display = '';
     document.getElementById('configEditWrap').style.display = 'none';
-    document.getElementById('configEditor').value = '';
+    ed.value = '';
+    ed.readOnly = false;
     clearTemporaryReveal(false);
     state.cache.config = '';
     renderConfig();
+    clearInactiveSensitiveContainers();
+    syncPrivacyUi();
   }
 
+  function suspendEdit() { leaveEditMode(true); }
+  function cancelEdit() { leaveEditMode(false); }
+
   async function saveConfig(andRestart) {
-    const iface = safeIface(state.currentIface);
-    if (!iface || !state.editing || !state.snapshot || state.snapshot.cur !== iface) return;
-    const content = document.getElementById('configEditor').value;
+    const session = state.editSession;
+    const iface = session ? safeIface(session.iface) : '';
+    if (!iface || state.savingConfig || !state.editing || state.editSession !== session ||
+        state.currentIface !== iface || !state.snapshot || state.snapshot.cur !== iface) return;
+    const ed = document.getElementById('configEditor');
+    // Read textarea.value synchronously so IME input or a pending debounce is
+    // included in the draft bound to this interface's session.
+    const content = String(document.getElementById('configEditor').value || '').replace(/\r\n?/g, '\n');
+    state.editorDrafts.set(iface, { value: content, baseConf: session.baseConf });
     const err = validateConfig(content);
     if (err) { toast(err, true); updateValidation(); return; }
 
+    clearTimeout(editorDebounce);
+    editorDebounce = null;
+    state.savingConfig = true;
+    ed.readOnly = true;
     const b1 = document.getElementById('saveConfigBtn'), b2 = document.getElementById('saveRestartBtn');
     const activeBtn = andRestart ? b2 : b1;
     const otherBtn = andRestart ? b1 : b2;
     otherBtn.disabled = true;
     try {
       await withButtonBusy(activeBtn, andRestart ? t('btnRestarting') : t('savingStatus'), async () => {
+        // If navigation invalidated this session before the first write began,
+        // abort rather than writing in the background after the user left.
+        if (state.editSession !== session || state.currentIface !== iface ||
+            !state.snapshot || state.snapshot.cur !== iface) return;
         const r = await writeFileSafe(`${WG_DATA}/${iface}.conf`, content);
-        if (r.errno !== 0) { toast(t('saveFailed') + safeCommandDetail(r.stderr || r.errno), true); return; }
+        if (r.errno !== 0) {
+          state.editorDrafts.set(iface, { value: content, baseConf: session.baseConf });
+          toast(t('saveFailed') + safeCommandDetail(r.stderr || r.errno), true);
+          return;
+        }
         let normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
         if (normalized.length && !normalized.endsWith('\n')) normalized += '\n';
-        state.snapshot.conf = normalized;
+        if (state.snapshot && state.snapshot.cur === iface) state.snapshot.conf = normalized;
+        // A successful write clears this interface's draft immediately, so a
+        // later tab/interface switch during restart cannot recreate it.
+        state.editorDrafts.delete(iface);
+        if (state.editSession === session) leaveEditMode(false);
 
         if (andRestart) {
           const rr = await run(`'${WGKSU_CMD}' restart '${iface}'`, 20000);
-          cancelEdit();
           const rrDetail = safeCommandDetail(rr.stderr || rr.stdout || String(rr.errno));
           if (rr.errno === 2 && rrDetail) toast(rrDetail, true);
           else if (rr.errno !== 0) toast(t('actionFailed') + rrDetail, true);
           else toast(t('configSavedRestarted', { name: iface }));
           await new Promise((res) => setTimeout(res, 200));
         } else {
-          cancelEdit();
           toast(t('configSaved'));
         }
         await refreshSnapshot(false);
       });
     } finally {
+      state.savingConfig = false;
+      ed.readOnly = false;
       otherBtn.disabled = false;
+      if (state.tab === 'config') renderConfig();
     }
   }
 
@@ -3628,7 +4382,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       const w = await writeFileSafe(`${WG_DATA}/${name}.conf`, conf);
       if (w.errno !== 0) { toast(t('createConfigFailed') + safeCommandDetail(w.stderr), true); return; }
       closeModals();
-      if (state.editing) cancelEdit();
+      if (state.editing) suspendEdit();
       state.currentIface = name;
       snapshotGeneration++;
       state.lastGenKeys = { priv: lines[0], pub: lines[1] };
@@ -3658,6 +4412,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       closeModals();
       if (r.errno === 0) {
         if (state.editing) cancelEdit();
+        state.editorDrafts.delete(iface);
         toast(t('deletedToast', { name: iface }));
         state.currentIface = '';
         snapshotGeneration++;
@@ -3783,14 +4538,24 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       if (sw) {
         const target = sw.dataset.switch;
         if (target && target !== state.currentIface) {
-          if (state.editing) cancelEdit();
-          if (state.revealScope) clearTemporaryReveal(true);
+          if (state.editing) suspendEdit();
           state.currentIface = target;
           snapshotGeneration++;
           state.autoDraft.dirty = false;
           state.rates = { iface: '', ts: 0, rx: 0, tx: 0, rxRate: 0, txRate: 0, peers: {} };
           resetCache();
+          clearTemporaryReveal(false);
+          if (state.snapshot) renderActiveTab();
+          clearInactiveSensitiveContainers();
+          // Do not show the previous interface's preview under the newly
+          // selected interface tab while its snapshot is still in flight.
+          const configView = document.getElementById('configView');
+          configView.textContent = t('loading');
+          document.getElementById('configEditor').value = '';
+          document.getElementById('configFileTitle').textContent = `${target}.conf`;
           renderHeader();
+          renderKeyResult();
+          syncPrivacyUi();
           refreshSnapshot(true);
         }
         return;
@@ -4026,7 +4791,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       else startTemporaryReveal('config');
     });
     document.getElementById('copyConfigBtn').addEventListener('click', () => {
-      if (state.snapshot && state.snapshot.conf) {
+      if (state.snapshot && state.snapshot.conf && state.snapshot.cur === state.currentIface) {
         const revealed = isScopeRevealed('config');
         copyText(revealed ? state.snapshot.conf : redactConfigText(state.snapshot.conf), { masked: !revealed });
       }
