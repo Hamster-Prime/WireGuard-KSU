@@ -5,7 +5,7 @@ repo_dir=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0 1 2 15
 fail() { echo "FAIL: $*" >&2; exit 1; }
-awk '$0 == "case \"$1\" in" {exit} /^case "\${1:-}" in$/ {exit} {print}' "$repo_dir/wgksu" > "$work/lib"
+awk '$0 == "case \"$1\" in" {exit} {print}' "$repo_dir/wgksu" > "$work/lib"
 # wgksu itself does not run under set -eu.
 set +eu
 # shellcheck disable=SC1091
@@ -155,6 +155,16 @@ $ours"
   table="$wlan
 $ours"
   add_allowed_ip_route 4 10.0.0.0/24 wgb || fail "the current Wi-Fi blocked an installed route"
+  # A second full tunnel is refused, not installed as two more specific halves.
+  for table in 'default dev wga scope link' '0.0.0.0/1 dev wga scope link
+128.0.0.0/1 dev wga scope link'; do
+    all_rows=$table
+    for cidr in $(ipv4_default_prefixes wgb); do
+      table=$(printf '%s\n' "$all_rows" | grep -e "^$cidr" -e '^default' || :)
+      if add_allowed_ip_route 4 "$cidr" wgb; then fail "a second full tunnel took over $cidr"; fi
+      table=$all_rows
+    done
+  done
 ) || exit 1
 
 echo "A changed MTU is logged with the value from the config"
