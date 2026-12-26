@@ -25,7 +25,8 @@ for block in re.split(r"(?=^NetId:)", source, flags=re.M):
             print(f"    {ipaddress.ip_address(s)} <no data>")
     else:
         print("  No DNS servers defined")
-    print("  Interface names: [" + ",".join(row["interfaces"]) + "]")
+    known = re.search(r"Interface names: \[(.*?)\]", block)
+    print("  Interface names: [" + (",".join(row["interfaces"]) or (known[1] if known else "")) + "]")
     if row["domains"]:
         print("  search domains: " + ", ".join(row["domains"]))
     p = row["params"]

@@ -29,7 +29,7 @@ busybox=busybox
 . "$WGKSU_TEST_LIB"
 wg_data="$WGKSU_TEST_DATA"
 wgksu_self="$0"
-autotunnel_pid_file="$wg_data/autotunnel.pid"
+autotunnel_pid_file="$wg_data/run/autotunnel.pid"
 autotunnel_wake_file="$wg_data/.autotunnel_wake.pid"
 sup_wake_requested=0
 sup_sleep_pid=""
@@ -41,7 +41,7 @@ supervisor_wait 300
 : > "$WGKSU_TEST_DATA/woke"
 rm -f "$autotunnel_pid_file" "$autotunnel_wake_file"
 EOF
-mkdir -p "$tmp/wake-data"
+mkdir -p "$tmp/wake-data/run"
 WGKSU_TEST_LIB="$tmp/wgksu-lib" WGKSU_TEST_DATA="$tmp/wake-data" \
   "$test_shell" "$tmp/waiter" auto-tunnel-watch &
 waiter_pid=$!
@@ -54,7 +54,7 @@ done
   busybox=busybox
   . "$tmp/wgksu-lib"
   wg_data="$tmp/wake-data"
-  autotunnel_pid_file="$wg_data/autotunnel.pid"
+  autotunnel_pid_file="$wg_data/run/autotunnel.pid"
   autotunnel_wake_file="$wg_data/.autotunnel_wake.pid"
   wgksu_self="$tmp/waiter"
   supervisor_has_work() { sup_running=0; sup_autotunnel=0; sup_notif=1; return 0; }
@@ -92,8 +92,8 @@ stat_with_parens='123 (process ) name) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 
 
 (
   wg_data="$tmp/metadata"
-  mkdir -p "$wg_data"
-  printf 'AUTOTUNNEL_ENABLED=1\n' > "$wg_data/autotunnel.pid.identity"
+  mkdir -p "$wg_data/run"
+  printf 'AUTOTUNNEL_ENABLED=1\n' > "$wg_data/run/autotunnel.pid.identity"
   if any_autotunnel_enabled; then fail "worker metadata was sourced as an Auto-Tunnel policy"; fi
 )
 
@@ -131,8 +131,8 @@ wg_data="$STOP_DATA"
 wgksu_self="$0"
 case "$1" in
   daemon-claim-pidfile-locked) shift; daemon_pidfile_locked "$@"; exit $? ;;
-  auto-tunnel-watch) pidfile="$wg_data/autotunnel.pid" ;;
-  notif-watch) pidfile="$wg_data/notifwatch.pid" ;;
+  auto-tunnel-watch) pidfile="$wg_data/run/autotunnel.pid" ;;
+  notif-watch) pidfile="$wg_data/run/notifwatch.pid" ;;
   *) exit 2 ;;
 esac
 [ "${2:-}" != ignore-term ] || trap '' TERM
@@ -152,9 +152,9 @@ EOF
   export STOP_LIB STOP_DATA
   wg_data="$STOP_DATA"
   wgksu_self="$tmp/stop-worker"
-  autotunnel_pid_file="$wg_data/autotunnel.pid"
+  autotunnel_pid_file="$wg_data/run/autotunnel.pid"
   autotunnel_wake_file="$wg_data/.autotunnel_wake.pid"
-  notif_pid_file="$wg_data/notifwatch.pid"
+  notif_pid_file="$wg_data/run/notifwatch.pid"
   WGKSU_NO_DAEMON=0
   supervisor_has_work() { [ -f "$STOP_DATA/enabled" ]; }
   notification_wanted() { [ -f "$STOP_DATA/enabled" ]; }
@@ -390,7 +390,7 @@ claim_pids=""
 
 echo "4. Without flock, a stale PID claim is recovered using mkdir locking"
 mkdir -p "$tmp/no-flock-bin" "$tmp/no-flock-data"
-for tool in mkdir grep cat ln rm mv rmdir tr awk sleep cut sed; do ln -s "$(command -v "$tool")" "$tmp/no-flock-bin/$tool"; done
+for tool in chmod mkdir grep cat ln rm mv rmdir tr awk sleep cut sed; do ln -s "$(command -v "$tool")" "$tmp/no-flock-bin/$tool"; done
 ln -s /usr/bin/printf "$tmp/no-flock-bin/printf"
 (
   # shellcheck disable=SC2123 # Deliberately hide system flock from command -v.
@@ -452,7 +452,7 @@ echo "6. Ensure rejects stale PID, unreadable cmdline and mismatched starttime"
 (
   wg_data="$tmp/wake-data"
   mkdir -p "$wg_data"
-  autotunnel_pid_file="$wg_data/autotunnel.pid"
+  autotunnel_pid_file="$wg_data/run/autotunnel.pid"
   autotunnel_wake_file="$wg_data/.autotunnel_wake.pid"
   supervisor_has_work() { return 0; }
   autotunnel_daemon_running() { return 0; }
@@ -508,7 +508,7 @@ claim_pids=""
   wg_data="$tmp/killed-data"
   wgksu_self="$repo_dir/wgksu"
   busybox="$tmp/busybox"
-  autotunnel_pid_file="$wg_data/autotunnel.pid"
+  autotunnel_pid_file="$wg_data/run/autotunnel.pid"
   autotunnel_wake_file="$wg_data/.autotunnel_wake.pid"
   supervisor_has_work() { return 0; }
   # Replace only the detached launch with a controlled claimant. Ensure must

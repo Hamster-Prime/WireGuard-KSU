@@ -157,12 +157,6 @@ for family in 4 6; do
   done
 done
 if [ -r /proc/sys/net/ipv4/ip_forward ]; then say IPV4_FORWARDING "$(cat /proc/sys/net/ipv4/ip_forward)"; fi
-if command -v nft >/dev/null 2>&1; then
-  if nft list tables ip6 >/dev/null 2>&1; then say NFT_IP6 readable; else say NFT_IP6 unavailable; fi
-else say NFT_IP6 no-command; fi
-if [ -r /proc/config.gz ] && command -v zcat >/dev/null 2>&1; then
-  zcat /proc/config.gz 2>/dev/null | awk '/^(# )?CONFIG_(IP6_NF_NAT|NF_NAT|NF_TABLES|NFT_NAT|NFT_MASQ)(=| is not set)/ {print}'
-fi
 
 wg_data=/data/adb/wireguard
 if [ -r "$wg_data/wgksu" ] && command -v cksum >/dev/null 2>&1; then
@@ -176,6 +170,8 @@ if [ -n "$wg" ] && ifaces=$("$wg" show interfaces 2>/dev/null); then
     case "$dev" in *[!A-Za-z0-9_.-]*) continue ;; esac
     [ -f "$wg_data/$dev.conf" ] || continue
     found=1
+    if grep -q '^SHARE_TETHER=1$' "$wg_data/sharetether.$dev" 2>/dev/null; then say "${dev}_SHARE_TETHER" yes
+    else say "${dev}_SHARE_TETHER" no; fi
     if link=$(ip link show dev "$dev" 2>/dev/null); then
       case "$link" in *'<UP,'*|*',UP,'*|*',UP>'*|*'<UP>'*) say "${dev}_WG_LINK" up ;; *) say "${dev}_WG_LINK" down ;; esac
     else say "${dev}_WG_LINK" unreadable; fi
@@ -194,17 +190,12 @@ else say WG_ACTIVE unknown; fi
 if [ -r "$wg_data/tether.active" ]; then
   mode=$(cat "$wg_data/tether.active")
   case "$mode" in
-    *'IPv6 blocked by policy'*) mode=blocked-by-policy ;;
     *'IPv6 blocking failed'*) mode=block-failed ;;
-    *'IPv6 sharing failed at'*) mode=failed ;;
-    *'IPv6 userspace proxy:'*|*'IPv6 NAT via nftables'*|*'IPv6 routed without NAT'*) mode=legacy-sharing ;;
-    *'blocked without NAT: '*IPv6*) mode=legacy-no-NAT66 ;;
+    *'IPv6 blocked'*) mode=blocked ;;
+    *'IPv6 unchanged'*) mode=unchanged ;;
     *) mode=not-specified ;;
   esac
-  say MODULE_TETHER6_MODE "$mode"
+  say MODULE_IPV6_MODE "$mode"
   if [ -s "$wg_data/tether.active" ]; then say TETHER_MARKER present; else say TETHER_MARKER empty; fi
 else say TETHER_MARKER absent-or-unreadable; fi
-if command -v pidof >/dev/null 2>&1; then
-  say PROXY_PROCESS_COUNT "$(pidof wgksu-proxy | awk '{n+=NF} END {print n+0}')"
-fi
-say NEXT 'From the same tethered client: with WG active, IPv4 should work and IPv6 Internet should fail. Stop the last tunnel without disconnecting the client; new IPv4 requests should use the native Android uplink.'
+say NEXT 'Sharing is off unless SHARE_TETHER is yes for a running tunnel. Test from the tethered client. Full tunnel: IPv4 leaves through WG and IPv6 Internet fails. Split tunnel: only its networks use WG. After the last shared tunnel stops, new connections use the native Android uplink again.'

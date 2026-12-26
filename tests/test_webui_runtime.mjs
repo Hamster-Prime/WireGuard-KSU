@@ -372,6 +372,17 @@ async function goLogTab(tab) {
   );
   await sleep(140);
 }
+// Leaves the editor and confirms the question asked for unsaved edits.
+const DISCARD_EDITOR_JS = `(() => {
+  if (document.getElementById('configEditWrap').style.display === 'none') return;
+  document.getElementById('cancelEditBtn').click();
+  if (document.getElementById('discardModal').classList.contains('open')) document.getElementById('modalDiscardConfirm').click();
+})()`;
+async function cancelDirtyEditor() {
+  await clickReal('#cancelEditBtn');
+  await waitFor(`document.getElementById('discardModal').classList.contains('open')`);
+  await clickReal('#modalDiscardConfirm');
+}
 async function clickReal(selector, settleMs = 40) {
   const info = await evalJS(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
@@ -1079,7 +1090,7 @@ await step('config-edit-tab-switch-remasks-and-keeps-reveal-usable', async () =>
         !resumed.disabled || !/draft/i.test(banner)) {
       return `draft was not resumed safely: ${JSON.stringify({ resumed, banner })}`;
     }
-    await clickReal('#cancelEditBtn');
+    await cancelDirtyEditor();
     await waitFor(`document.getElementById('configEditWrap').style.display === 'none'`);
     await clickReal('#editConfigBtn');
     await waitFor(`document.getElementById('configEditWrap').style.display !== 'none'`);
@@ -1091,9 +1102,7 @@ await step('config-edit-tab-switch-remasks-and-keeps-reveal-usable', async () =>
     return freshOk || `explicit cancel did not discard draft: ${JSON.stringify(freshEditor)}`;
   } finally {
     await evalJS(`(() => {
-      if (document.getElementById('configEditWrap').style.display !== 'none') {
-        document.getElementById('cancelEditBtn').click();
-      }
+      ${DISCARD_EDITOR_JS};
     })()`);
     await goTab('overview');
     await ensureMasked();
@@ -1201,7 +1210,7 @@ await step('interface-switch-masks-immediately-and-keeps-drafts-per-interface', 
     if (resumed.editorValue !== expectedWg1Draft || resumed.editorValue.includes(wg0DraftMarker)) {
       return 'interface-switch wg1 draft content mixed with wg0 draft';
     }
-    await clickReal('#cancelEditBtn');
+    await cancelDirtyEditor();
     await waitFor(`document.getElementById('configEditWrap').style.display === 'none'`);
     const afterCancel = await readState();
     if (afterCancel.editLabel !== 'Edit Config' || afterCancel.editorValue !== '' ||
@@ -1222,7 +1231,7 @@ await step('interface-switch-masks-immediately-and-keeps-drafts-per-interface', 
     if (resumedWg0.editorValue !== expectedWg0Draft || resumedWg0.editorValue.includes(draftMarker)) {
       return 'wg0 draft was lost or mixed with wg1 draft';
     }
-    await clickReal('#cancelEditBtn');
+    await cancelDirtyEditor();
     await waitFor(`document.getElementById('configEditWrap').style.display === 'none'`);
     const draftsInStorage = await evalJS(`Object.values(localStorage).some((v) => v.includes(${JSON.stringify(draftMarker)}) || v.includes(${JSON.stringify(wg0DraftMarker)}))`);
     if (draftsInStorage || (await readState()).editLabel !== 'Edit Config') {
@@ -1249,9 +1258,7 @@ await step('interface-switch-masks-immediately-and-keeps-drafts-per-interface', 
     return (await leakLabels('overviewBody')).length === 0;
   } finally {
     await evalJS(`(() => {
-      if (document.getElementById('configEditWrap').style.display !== 'none') {
-        document.getElementById('cancelEditBtn').click();
-      }
+      ${DISCARD_EDITOR_JS};
     })()`);
     if (await evalJS(`document.querySelector('#ifaceBar [data-switch="wg0"]')?.getAttribute('aria-selected') !== 'true'`)) {
       await clickReal('#ifaceBar [data-switch="wg0"]', 60);
@@ -1311,15 +1318,13 @@ await step('draft-external-change-conflict-keeps-draft-and-warns', async () => {
         resumed.writes !== writesBefore) {
       return `conflict resume overwrote draft or wrote silently: ${JSON.stringify(resumed)}`;
     }
-    await clickReal('#cancelEditBtn');
+    await cancelDirtyEditor();
     await waitFor(`document.getElementById('configEditWrap').style.display === 'none'`);
     return (await evalJS(`document.getElementById('editConfigBtn').textContent`)) === 'Edit Config';
   } finally {
     await evalJS(`window.__MOCK_STATE__.files[${JSON.stringify(confPath)}] = ${JSON.stringify(originalConf)}`);
     await evalJS(`(() => {
-      if (document.getElementById('configEditWrap').style.display !== 'none') {
-        document.getElementById('cancelEditBtn').click();
-      }
+      ${DISCARD_EDITOR_JS};
       document.getElementById('refreshBtn').click();
     })()`);
     await sleep(200);
@@ -1398,9 +1403,7 @@ await step('config-save-failure-retains-draft-and-success-clears-it', async () =
     await evalJS(`window.__MOCK_STATE__.files[${JSON.stringify(confPath)}] = ${JSON.stringify(originalConf)}`);
     await evalJS(`(() => {
       window.__MOCK_STATE__.failNext = null;
-      if (document.getElementById('configEditWrap').style.display !== 'none') {
-        document.getElementById('cancelEditBtn').click();
-      }
+      ${DISCARD_EDITOR_JS};
       document.getElementById('refreshBtn').click();
     })()`);
     await sleep(200);
@@ -1451,7 +1454,7 @@ await step('config-save-inflight-navigation-keeps-target-and-no-stale-draft', as
     await clickReal('#editConfigBtn');
     await waitFor(`document.getElementById('configEditWrap').style.display !== 'none'`);
     const resumedAbort = await evalJS(`document.getElementById('configEditor').value`);
-    await clickReal('#cancelEditBtn');
+    await cancelDirtyEditor();
     if (!resumedAbort.includes(abortMarker)) return 'aborted pre-write draft content mismatch';
 
     // 2) Slow bridge callbacks during Save & Restart: navigating to wg1 config
@@ -1528,9 +1531,7 @@ await step('config-save-inflight-navigation-keeps-target-and-no-stale-draft', as
     await evalJS(`(() => {
       window.__MOCK_STATE__.files[${JSON.stringify(wg0Path)}] = ${JSON.stringify(wg0Orig)};
       window.__MOCK_STATE__.files[${JSON.stringify(wg1Path)}] = ${JSON.stringify(wg1Orig)};
-      if (document.getElementById('configEditWrap').style.display !== 'none') {
-        document.getElementById('cancelEditBtn').click();
-      }
+      ${DISCARD_EDITOR_JS};
       document.getElementById('refreshBtn').click();
     })()`);
     await sleep(200);
@@ -1922,7 +1923,7 @@ await step('redaction-policy-log-table-matches-display-and-copy', async () => {
   await ensureMasked();
   await goTab('logs');
   await goLogTab('runtime');
-  const rows = [["c01", "query unlisted-alpha.example.test failed", "query •••••••• failed"], ["c02", "cannot reach standalone-only.example.net", "cannot reach ••••••••"], ["c03", "search domains: sub.corp-example.org", "search domains: ••••••••"], ["c04", "wg0: bare-reresolve.example.com 198.51.100.9 -> 198.51.100.10 via wlan0", "wg0: •••••••• 198.51.•.• -> 198.51.•.• via wlan0"], ["c05", "wg0.conf service.sh 1.3.1 com.xxx 2026-12-24 10:00:05", "wg0.conf service.sh 1.3.1 com.xxx 2026-12-24 10:00:05"], ["c06", "io.github.pengdingkang.wireguardksu.status com.wireguard.ksu.status com.android.wifi me.weishu.kernelsu me.bmax.apatch io.github.a13e300.ksuwebui com.rifsxd.ksunext", "io.github.pengdingkang.wireguardksu.status com.wireguard.ksu.status com.android.wifi me.weishu.kernelsu me.bmax.apatch io.github.a13e300.ksuwebui com.rifsxd.ksunext"], ["c07", "com.example.com com.foo.net com.foo.org io.github.otherproject.endpoint io.randomvendor.vpnhost me.unrelatedproject.vpnhost net.someispendpoint", "•••••••• •••••••• •••••••• •••••••• •••••••• •••••••• ••••••••"], ["c08", "net.ipv4.conf.all.rp_filter net.ipv6.conf.all.forwarding /opt/vpn.example.com foo_bar.example.com vpn.example.sh", "net.ipv4.conf.all.rp_filter net.ipv6.conf.all.forwarding /opt/vpn.example.com foo_bar.example.com ••••••••"], ["c09", "url https://edge-vpn.example.test:8443/wg0.conf", "url https://••••••••:8443/wg0.conf"], ["c10", "10.1.2.3 172.16.5.6 172.31.255.1 192.168.1.2 100.64.1.1 100.127.1.1 127.0.0.1 169.254.1.1 0.0.0.0 224.0.0.1 255.255.255.255", "10.1.2.3 172.16.5.6 172.31.255.1 192.168.1.2 100.64.1.1 100.127.1.1 127.0.0.1 169.254.1.1 0.0.0.0 224.0.0.1 255.255.255.255"], ["c11", "172.15.1.1 172.32.1.1 100.63.1.1 100.128.1.1 203.0.113.8:51820", "172.15.•.• 172.32.•.• 100.63.•.• 100.128.•.• 203.0.•.•:51820"], ["c12", ":: ::1 fe80::1 fc00::1 fd00:dead:beef::42 ff00::5", ":: ::1 fe80::1 fc00::1 fd00:dead:beef::42 ff00::5"], ["c13", "[fe80::1%wlan0]:51820 fe80::2%eth0", "[fe80::1%wlan0]:51820 fe80::2%eth0"], ["c14", "2408:8207:1:2::3 [2408:8207:1:2::3]:51820 2408:8207:1:2::3/64", "2408:8207:•••• [2408:8207:••••]:51820 2408:8207:••••/64"], ["c15", "::ffff:203.0.113.8 ::ffff:cb00:7108 ::ffff:192.168.1.5", "::ffff:203.0.•.• ::ffff:203.0.•.• ::ffff:192.168.1.5"], ["c16", "DNS = 10.0.0.53, 8.8.8.8, dns.other-example.test servers=10.1.1.1,1.1.1.1 ok", "DNS = 10.0.0.53, 8.8.•.•, •••••••• servers=10.1.1.1,1.1.•.• ok"], ["c17", "resolved unlisted-dns.example.org -> 198.51.100.9 from 10.0.0.2", "resolved •••••••• -> 198.51.•.• from 10.0.0.2"], ["c18", "(wifi:Unknown Free WiFi 5G)", "(wifi:••••••••)"], ["c19", "Wi-Fi: Another Free WiFi 6G", "Wi-Fi: ••••••••"], ["c20", "SSID: 历史 网络 (5G)", "SSID: ••••••••"], ["c21", "bare known ssids C5 家 Cafe (5G)+中国 here", "bare known ssids •••••••• •••••••• •••••••• here"], ["c22", "SIM names SynthCarrierOne SynthCarrierTwo stay visible", "SIM names SynthCarrierOne SynthCarrierTwo stay visible"], ["c23", "keys PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= PublicKey CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=", "keys PrivateKey = •••••••••••• PublicKey ••••••••••••"], ["c24", "defaults 0.0.0.0/0 ::/0 stay and 192.168.1.0/24 stays", "defaults 0.0.0.0/0 ::/0 stay and 192.168.1.0/24 stays"], ["c25", "known endpoint domain edge-vpn.example.test standalone", "known endpoint domain •••••••• standalone"], ["c26", "T8INJECTREADY ordinary status text", "T8INJECTREADY ordinary status text"], ["c27", "log v6 2001:0db8:53::53 and 2001:db8:53::53", "log v6 2001:db8:•••• and 2001:db8:••••"], ["c28", "cidr v6 2001:0db8:85a3:1::2/128", "cidr v6 2001:db8:••••/128"]];
+  const rows = [["c01", "query unlisted-alpha.example.test failed", "query •••••••• failed"], ["c02", "cannot reach standalone-only.example.net", "cannot reach ••••••••"], ["c03", "search domains: sub.corp-example.org", "search domains: ••••••••"], ["c04", "wg0: bare-reresolve.example.com 198.51.100.9 -> 198.51.100.10 via wlan0", "wg0: •••••••• 198.51.•.• -> 198.51.•.• via wlan0"], ["c05", "wg0.conf service.sh 1.3.1 com.xxx 2026-12-24 10:00:05", "wg0.conf service.sh 1.3.1 com.xxx 2026-12-24 10:00:05"], ["c06", "io.github.pengdingkang.wgstatus io.github.pengdingkang.wgstatus com.android.wifi me.weishu.kernelsu me.bmax.apatch io.github.a13e300.ksuwebui com.rifsxd.ksunext", "io.github.pengdingkang.wgstatus io.github.pengdingkang.wgstatus com.android.wifi me.weishu.kernelsu me.bmax.apatch io.github.a13e300.ksuwebui com.rifsxd.ksunext"], ["c07", "com.example.com com.foo.net com.foo.org io.github.otherproject.endpoint io.randomvendor.vpnhost me.unrelatedproject.vpnhost net.someispendpoint", "•••••••• •••••••• •••••••• •••••••• •••••••• •••••••• ••••••••"], ["c08", "net.ipv4.conf.all.rp_filter net.ipv6.conf.all.forwarding /opt/vpn.example.com foo_bar.example.com vpn.example.sh", "net.ipv4.conf.all.rp_filter net.ipv6.conf.all.forwarding /opt/vpn.example.com foo_bar.example.com ••••••••"], ["c09", "url https://edge-vpn.example.test:8443/wg0.conf", "url https://••••••••:8443/wg0.conf"], ["c10", "10.1.2.3 172.16.5.6 172.31.255.1 192.168.1.2 100.64.1.1 100.127.1.1 127.0.0.1 169.254.1.1 0.0.0.0 224.0.0.1 255.255.255.255", "10.1.2.3 172.16.5.6 172.31.255.1 192.168.1.2 100.64.1.1 100.127.1.1 127.0.0.1 169.254.1.1 0.0.0.0 224.0.0.1 255.255.255.255"], ["c11", "172.15.1.1 172.32.1.1 100.63.1.1 100.128.1.1 203.0.113.8:51820", "172.15.•.• 172.32.•.• 100.63.•.• 100.128.•.• 203.0.•.•:51820"], ["c12", ":: ::1 fe80::1 fc00::1 fd00:dead:beef::42 ff00::5", ":: ::1 fe80::1 fc00::1 fd00:dead:beef::42 ff00::5"], ["c13", "[fe80::1%wlan0]:51820 fe80::2%eth0", "[fe80::1%wlan0]:51820 fe80::2%eth0"], ["c14", "2408:8207:1:2::3 [2408:8207:1:2::3]:51820 2408:8207:1:2::3/64", "2408:8207:•••• [2408:8207:••••]:51820 2408:8207:••••/64"], ["c15", "::ffff:203.0.113.8 ::ffff:cb00:7108 ::ffff:192.168.1.5", "::ffff:203.0.•.• ::ffff:203.0.•.• ::ffff:192.168.1.5"], ["c16", "DNS = 10.0.0.53, 8.8.8.8, dns.other-example.test servers=10.1.1.1,1.1.1.1 ok", "DNS = 10.0.0.53, 8.8.•.•, •••••••• servers=10.1.1.1,1.1.•.• ok"], ["c17", "resolved unlisted-dns.example.org -> 198.51.100.9 from 10.0.0.2", "resolved •••••••• -> 198.51.•.• from 10.0.0.2"], ["c18", "(wifi:Unknown Free WiFi 5G)", "(wifi:••••••••)"], ["c19", "Wi-Fi: Another Free WiFi 6G", "Wi-Fi: ••••••••"], ["c20", "SSID: 历史 网络 (5G)", "SSID: ••••••••"], ["c21", "bare known ssids C5 家 Cafe (5G)+中国 here", "bare known ssids •••••••• •••••••• •••••••• here"], ["c22", "SIM names SynthCarrierOne SynthCarrierTwo stay visible", "SIM names SynthCarrierOne SynthCarrierTwo stay visible"], ["c23", "keys PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= PublicKey CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=", "keys PrivateKey = •••••••••••• PublicKey ••••••••••••"], ["c24", "defaults 0.0.0.0/0 ::/0 stay and 192.168.1.0/24 stays", "defaults 0.0.0.0/0 ::/0 stay and 192.168.1.0/24 stays"], ["c25", "known endpoint domain edge-vpn.example.test standalone", "known endpoint domain •••••••• standalone"], ["c26", "T8INJECTREADY ordinary status text", "T8INJECTREADY ordinary status text"], ["c27", "log v6 2001:0db8:53::53 and 2001:db8:53::53", "log v6 2001:db8:•••• and 2001:db8:••••"], ["c28", "cidr v6 2001:0db8:85a3:1::2/128", "cidr v6 2001:db8:••••/128"]];
   const injected = rows.map(([id, input]) => `${id} | ${input}`).join('\n');
   const origAutoSsids = await evalJS(`window.__MOCK_STATE__.autotunnel.wg0.ssids.slice()`);
   await evalJS(`(() => {
@@ -1930,12 +1931,12 @@ await step('redaction-policy-log-table-matches-display-and-copy', async () => {
     window.__T8_INJECT_LOG__ = ${JSON.stringify(injected)};
     window.__T8_ORIG_EXEC__ = window.ksu.exec;
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (String(cmd).includes('===WGKSU_SEC:LOG===')) {
+      if (/===WGKSU_SEC_[0-9a-f]+:LOG===/.test(String(cmd))) {
         const cb = window[cbName];
         window[cbName] = function(errno, stdout, stderr) {
           const extra = window.__T8_INJECT_LOG__ || '';
           const patched = String(stdout || '').replace(
-            /(===WGKSU_SEC:LOG===\\n)([\\s\\S]*?)(\\n===WGKSU_SEC:RRLOG===)/,
+            /(===WGKSU_SEC_[0-9a-f]+:LOG===\\n)([\\s\\S]*?)(\\n===WGKSU_SEC_[0-9a-f]+:RRLOG===)/,
             (m, h, body, tail) => h + body + '\\n' + extra + tail
           );
           if (typeof cb === 'function') return cb(errno, patched, stderr);
@@ -2007,7 +2008,7 @@ await step('redaction-policy-cross-view-sim-ip-port-and-mask-guard', async () =>
   await evalJS(`(() => {
     window.__T8_NET_ORIG_EXEC__ = window.ksu.exec;
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (String(cmd).includes('===WGKSU_SEC:NETINFO===')) {
+      if (/===WGKSU_SEC_[0-9a-f]+:NETINFO===/.test(String(cmd))) {
         const cb = window[cbName];
         window[cbName] = function(errno, stdout, stderr) {
           const patched = String(stdout || '').replace('TRANSPORT=wifi', 'TRANSPORT=mobile');
@@ -2081,7 +2082,7 @@ await step('redaction-policy-cross-view-sim-ip-port-and-mask-guard', async () =>
     editing: document.getElementById('configEditWrap').style.display !== 'none',
     error: document.getElementById('editorValidation').textContent
   })`);
-  await clickReal('#cancelEditBtn');
+  await cancelDirtyEditor();
   await goTab('overview');
   await ensureMasked();
   return guard.writes === writesBefore && guard.editing && Boolean(guard.error) || `partial mask write guard failed: ${JSON.stringify(guard)}`;
@@ -2132,16 +2133,16 @@ await step('redaction-context-servers-colon-ssid-mapped-boundaries', async () =>
     window.__T8C_INJECT_CONF__ = ['Endpoint = •real.example.com:51820', 'Endpoint = 203.0.•.•evil.example.test:51820'].join(String.fromCharCode(10));
     window.__T8C_ORIG_EXEC__ = window.ksu.exec;
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (String(cmd).includes('===WGKSU_SEC:LOG===')) {
+      if (/===WGKSU_SEC_[0-9a-f]+:LOG===/.test(String(cmd))) {
         const cb = window[cbName];
         window[cbName] = function(errno, stdout, stderr) {
           const extra = window.__T8C_INJECT_LOG__ || '';
           let patched = String(stdout || '').replace(
-            /(===WGKSU_SEC:LOG===\\n)([\\s\\S]*?)(\\n===WGKSU_SEC:RRLOG===)/,
+            /(===WGKSU_SEC_[0-9a-f]+:LOG===\\n)([\\s\\S]*?)(\\n===WGKSU_SEC_[0-9a-f]+:RRLOG===)/,
             (m, h, body, tail) => h + body + '\\n' + extra + tail
           );
           const extraConf = window.__T8C_INJECT_CONF__ || '';
-          const confSi = patched.indexOf('===WGKSU_SEC:SETTINGS===');
+          const confSi = patched.search(/===WGKSU_SEC_[0-9a-f]+:SETTINGS===/);
           if (extraConf && confSi > 0) patched = patched.slice(0, confSi) + extraConf + String.fromCharCode(10) + patched.slice(confSi);
           if (typeof cb === 'function') return cb(errno, patched, stderr);
         };
@@ -2253,19 +2254,18 @@ await step('redaction-t12-domain-comment-ipv6-regressions', async () => {
     window.__T8R_RR__ = ${JSON.stringify(extraRr)};
     window.__T8R_ORIG_EXEC__ = window.ksu.exec;
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (String(cmd).includes('===WGKSU_SEC:IFACES===')) {
+      if (/===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(String(cmd))) {
         const cb = window[cbName];
         window[cbName] = function(errno, stdout, stderr) {
           let text = String(stdout || '');
           const nl = String.fromCharCode(10);
-          const settingsMark = '===WGKSU_SEC:SETTINGS===';
-          const logEndMark = '===WGKSU_SEC:RRLOG===';
-          const si = text.indexOf(settingsMark), li = text.indexOf(logEndMark);
+          const si = text.search(/===WGKSU_SEC_[0-9a-f]+:SETTINGS===/);
+          const li = text.search(/===WGKSU_SEC_[0-9a-f]+:RRLOG===/);
           if (si > 0 && li > si) {
             text = text.slice(0, si) + (window.__T8R_CONF__ || '') + nl + text.slice(si, li) +
               (window.__T8R_LOG__ || '') + nl + text.slice(li);
           }
-          if (window.__T8R_RR__) text = text + nl + window.__T8R_RR__;
+          if (window.__T8R_RR__) text = text.replace(/===WGKSU_SEC_[0-9a-f]+:END===/, (header) => window.__T8R_RR__ + nl + header);
           if (typeof cb === 'function') return cb(errno, text, stderr);
         };
       }
@@ -2563,23 +2563,23 @@ await step('redaction-t15-independent-browser-surfaces', async () => {
     const rowsText = ${JSON.stringify(rowText)};
     const orig = window.__T15F_ORIG_EXEC__;
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (!String(cmd).includes('===WGKSU_SEC:IFACES===')) return orig(cmd, opts, cbName);
+      if (!/===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(String(cmd))) return orig(cmd, opts, cbName);
       const cb = window[cbName];
       window[cbName] = function(errno, stdout, stderr) {
-        if (typeof stdout === 'string' && stdout.includes('===WGKSU_SEC:RRLOG===')) {
+        if (typeof stdout === 'string' && /===WGKSU_SEC_[0-9a-f]+:RRLOG===/.test(stdout)) {
           const out = [];
           let section = '';
           for (const line of stdout.split('\\n')) {
-            if (line.startsWith('===WGKSU_SEC:') && line.endsWith('===')) {
+            if (/^===WGKSU_SEC_[0-9a-f]+:[A-Z0-9_]+===$/.test(line)) {
               if (section === 'RRLOG') out.push(rowsText);
-              section = line.slice(13, -3);
+              section = line.slice(line.indexOf(':') + 1, -3);
               out.push(line);
               continue;
             }
             out.push(line);
           }
           if (section === 'RRLOG') out.push(rowsText);
-          stdout = out.join('\\n').replace('===WGKSU_SEC:SETTINGS===', extraConf + '\\n===WGKSU_SEC:SETTINGS===');
+          stdout = out.join('\\n').replace(/===WGKSU_SEC_[0-9a-f]+:SETTINGS===/, (header) => extraConf + '\\n' + header);
         }
         if (typeof cb === 'function') return cb(errno, stdout, stderr);
       };
@@ -2849,11 +2849,11 @@ await step('config-line-key-comment-eq-matrix-redaction', async () => {
     const extraConf = ${JSON.stringify(matrixJoined + '\n')};
     const orig = window.__T19_ORIG_EXEC__;
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (!String(cmd).includes('===WGKSU_SEC:IFACES===')) return orig(cmd, opts, cbName);
+      if (!/===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(String(cmd))) return orig(cmd, opts, cbName);
       const cb = window[cbName];
       window[cbName] = function(errno, stdout, stderr) {
-        if (typeof stdout === 'string' && stdout.includes('===WGKSU_SEC:CONF===')) {
-          stdout = stdout.replace('===WGKSU_SEC:SETTINGS===', extraConf + '===WGKSU_SEC:SETTINGS===');
+        if (typeof stdout === 'string' && /===WGKSU_SEC_[0-9a-f]+:CONF===/.test(stdout)) {
+          stdout = stdout.replace(/===WGKSU_SEC_[0-9a-f]+:SETTINGS===/, (header) => extraConf + header);
         }
         if (typeof cb === 'function') return cb(errno, stdout, stderr);
       };
@@ -3187,11 +3187,11 @@ await step('ip-port-prefix-netmask-slash-alpha-matrix', async () => {
     const extra = ${JSON.stringify(hText + '\n')};
     const orig = window.__T19G3_ORIG_EXEC__;
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (!String(cmd).includes('===WGKSU_SEC:IFACES===')) return orig(cmd, opts, cbName);
+      if (!/===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(String(cmd))) return orig(cmd, opts, cbName);
       const cb = window[cbName];
       window[cbName] = function(errno, stdout, stderr) {
-        if (typeof stdout === 'string' && stdout.includes('===WGKSU_SEC:LOG===')) {
-          stdout = stdout.replace('===WGKSU_SEC:RRLOG===', extra + '===WGKSU_SEC:RRLOG===');
+        if (typeof stdout === 'string' && /===WGKSU_SEC_[0-9a-f]+:LOG===/.test(stdout)) {
+          stdout = stdout.replace(/===WGKSU_SEC_[0-9a-f]+:RRLOG===/, (header) => extra + header);
         }
         if (typeof cb === 'function') return cb(errno, stdout, stderr);
       };
@@ -3379,11 +3379,11 @@ await step('ssid-overlap-source-sentence-matrix', async () => {
     const extra = ${JSON.stringify(browserText + '\n')};
     const orig = window.__T19SSID_ORIG_EXEC__;
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (!String(cmd).includes('===WGKSU_SEC:IFACES===')) return orig(cmd, opts, cbName);
+      if (!/===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(String(cmd))) return orig(cmd, opts, cbName);
       const cb = window[cbName];
       window[cbName] = function(errno, stdout, stderr) {
-        if (typeof stdout === 'string' && stdout.includes('===WGKSU_SEC:LOG===')) {
-          stdout = stdout.replace('===WGKSU_SEC:RRLOG===', extra + '===WGKSU_SEC:RRLOG===');
+        if (typeof stdout === 'string' && /===WGKSU_SEC_[0-9a-f]+:LOG===/.test(stdout)) {
+          stdout = stdout.replace(/===WGKSU_SEC_[0-9a-f]+:RRLOG===/, (header) => extra + header);
         }
         if (typeof cb === 'function') return cb(errno, stdout, stderr);
       };
@@ -3544,12 +3544,12 @@ await step('ssid-overlap-source-sentence-matrix', async () => {
       const logExtra = ${JSON.stringify(logExtraLines.length ? logExtraLines.join('\n') + '\n' : '')};
       const dnsExtra = ${JSON.stringify(dnsExtraLines.length ? '\n' + dnsExtraLines.join('\n') : '')};
       window.ksu.exec = (cmd, opts, cbName) => {
-        if (!String(cmd).includes('===WGKSU_SEC:IFACES===')) return orig(cmd, opts, cbName);
+        if (!/===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(String(cmd))) return orig(cmd, opts, cbName);
         const cb = window[cbName];
         window[cbName] = function(errno, stdout, stderr) {
-          if (typeof stdout === 'string' && stdout.includes('===WGKSU_SEC:RRLOG===')) {
-            if (logExtra) stdout = stdout.replace('===WGKSU_SEC:RRLOG===', logExtra + '===WGKSU_SEC:RRLOG===');
-            if (dnsExtra) stdout = stdout + dnsExtra;
+          if (typeof stdout === 'string' && /===WGKSU_SEC_[0-9a-f]+:RRLOG===/.test(stdout)) {
+            if (logExtra) stdout = stdout.replace(/===WGKSU_SEC_[0-9a-f]+:RRLOG===/, (header) => logExtra + header);
+            if (dnsExtra) stdout = stdout.replace(/\\n===WGKSU_SEC_[0-9a-f]+:END===/, (header) => dnsExtra + header);
           }
           if (typeof cb === 'function') return cb(errno, stdout, stderr);
         };
@@ -4563,8 +4563,8 @@ await step('redaction-policy-vm-vectors-idempotency', async () => {
       .map((ext, i) => ({ id: 'ext-' + i, kind: 'text', input: `module.${ext} ok`, expected: `module.${ext} ok` })),
 
     // Packages: allowed first labels with common TLD exceptions, exact allowed prefixes, negative counterexamples.
-    { id: 'pkg-01', kind: 'text', input: 'com.wireguard.ksu.status com.android.wifi androidx.core.app android.internal.settings', expected: 'com.wireguard.ksu.status com.android.wifi androidx.core.app android.internal.settings' },
-    { id: 'pkg-02', kind: 'text', input: 'io.github.pengdingkang.wireguardksu.status io.github.a13e300.ksuwebui', expected: 'io.github.pengdingkang.wireguardksu.status io.github.a13e300.ksuwebui' },
+    { id: 'pkg-01', kind: 'text', input: 'io.github.pengdingkang.wgstatus com.android.wifi androidx.core.app android.internal.settings', expected: 'io.github.pengdingkang.wgstatus com.android.wifi androidx.core.app android.internal.settings' },
+    { id: 'pkg-02', kind: 'text', input: 'io.github.pengdingkang.wgstatus io.github.a13e300.ksuwebui', expected: 'io.github.pengdingkang.wgstatus io.github.a13e300.ksuwebui' },
     { id: 'pkg-03', kind: 'text', input: 'me.weishu.kernelsu me.bmax.apatch', expected: 'me.weishu.kernelsu me.bmax.apatch' },
     { id: 'pkg-04', kind: 'text', input: 'com.example.com com.foo.net com.foo.org com.foo.io com.foo.cn', expected: `${MT} ${MT} ${MT} ${MT} ${MT}` },
     { id: 'pkg-05', kind: 'text', input: 'android.foo.com androidx.foo.net', expected: `${MT} ${MT}` },
@@ -4769,7 +4769,7 @@ await step('redaction-policy-extended-boundaries-ssids-and-tails', async () => {
     ['x29', 'a.conf b.log c.json d.apk e.zip f.prop g.pid h.lock', 'a.conf b.log c.json d.apk e.zip f.prop g.pid h.lock'],
     ['x30', 'a.tmp b.xml c.state d.active e.backup f.rules g.ssids', 'a.tmp b.xml c.state d.active e.backup f.rules g.ssids'],
     ['x31', 'com.foo.io com.foo.cn android.foo.com androidx.foo.net', `${MT} ${MT} ${MT} ${MT}`],
-    ['x32', 'android.internal.settings androidx.core.app com.wireguard.ksu.status', 'android.internal.settings androidx.core.app com.wireguard.ksu.status'],
+    ['x32', 'android.internal.settings androidx.core.app io.github.pengdingkang.wgstatus', 'android.internal.settings androidx.core.app io.github.pengdingkang.wgstatus'],
     // Ports remain visible while domain/IPv6 host is masked.
     ['x33', 'Endpoint=old-port-domain.example.test:51829', `Endpoint=${MT}:51829`],
     ['x34', 'peer [2001:db8:85a3::1234]:51999', 'peer [2001:db8:••••]:51999'],
@@ -4801,23 +4801,23 @@ await step('redaction-policy-extended-boundaries-ssids-and-tails', async () => {
     const rowsText = ${JSON.stringify(rowBlock)};
     const extraConf = ${JSON.stringify(extraConfLines)};
     window.ksu.exec = (cmd, opts, cbName) => {
-      if (!String(cmd).includes('===WGKSU_SEC:IFACES===')) return window.__T10_ORIG_EXEC__(cmd, opts, cbName);
+      if (!/===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(String(cmd))) return window.__T10_ORIG_EXEC__(cmd, opts, cbName);
       const cb = window[cbName];
       window[cbName] = function(errno, stdout, stderr) {
-        if (typeof stdout === 'string' && stdout.includes('===WGKSU_SEC:LOG===')) {
+        if (typeof stdout === 'string' && /===WGKSU_SEC_[0-9a-f]+:LOG===/.test(stdout)) {
           const out = [];
           let section = '';
           for (const line of stdout.split('\\n')) {
-            if (line.startsWith('===WGKSU_SEC:') && line.endsWith('===')) {
+            if (/^===WGKSU_SEC_[0-9a-f]+:[A-Z0-9_]+===$/.test(line)) {
               if (section === 'LOG' || section === 'RRLOG') out.push(rowsText);
-              section = line.slice(13, -3);
+              section = line.slice(line.indexOf(':') + 1, -3);
               out.push(line);
               continue;
             }
             out.push(line);
           }
           if (section === 'RRLOG') out.push(rowsText);
-          stdout = out.join('\\n').replace('===WGKSU_SEC:SETTINGS===', extraConf + '\\n===WGKSU_SEC:SETTINGS===');
+          stdout = out.join('\\n').replace(/===WGKSU_SEC_[0-9a-f]+:SETTINGS===/, (header) => extraConf + '\\n' + header);
         }
         if (typeof cb === 'function') return cb(errno, stdout, stderr);
       };
@@ -4972,7 +4972,7 @@ await step('redaction-policy-masked-preview-paste-cannot-save', async () => {
       !afterRestart.newExec.some((c) => c.includes(" restart '"))) ||
       `partial-mask Save&Restart leaked write/exec: ${JSON.stringify(afterRestart)}`;
   } finally {
-    await evalJS(`(() => { const b = document.getElementById('cancelEditBtn'); if (b) b.click(); })()`);
+    await evalJS(DISCARD_EDITOR_JS);
     await sleep(80);
     await goTab('overview');
     await ensureMasked();
@@ -5438,7 +5438,571 @@ await step('temporary-reveal-auto-hides-after-about-30s', async () => {
   return result.ok || result.detail;
 });
 
-// 6. Commands and saved content are independent of masking.
+// 6. Interface safety, settings parsing and command results.
+const WG = '/data/adb/wireguard';
+const mockEval = (body) => evalJS(`(() => { const mock = window.__MOCK_STATE__; ${body} })()`);
+const execMark = () => mockEval(`return mock.execCalls.length;`);
+const execSince = (mark) => mockEval(`return mock.execCalls.slice(${mark});`);
+const failNext = (match, stderr, errno = 1) =>
+  mockEval(`mock.failNext = ${JSON.stringify({ match, stderr, errno })};`);
+const isWrite = (cmd) => /cat > '|rm -f |wgksu' (?!net-info|dns-status|list-wifi|mount status)/.test(cmd) && !cmd.includes(':IFACES===');
+const toastInfo = () => evalJS(`(() => {
+  const el = document.getElementById('toast');
+  return { text: el.textContent, error: el.classList.contains('error') };
+})()`);
+const clearToast = () => evalJS(`(() => { const el = document.getElementById('toast'); el.textContent = ''; el.className = 'toast'; })()`);
+const waitToast = async () => {
+  await waitFor(`document.getElementById('toast').textContent !== ''`);
+  return toastInfo();
+};
+const ifaceLoaded = (name) => `document.querySelector('#ifaceBar [data-switch="${name}"]')?.getAttribute('aria-selected') === 'true' &&
+  !document.getElementById('refreshBtn').classList.contains('spinning')`;
+async function pickIface(name) {
+  await evalJS(`document.querySelector('#ifaceBar [data-switch="${name}"]').click()`);
+  await waitFor(ifaceLoaded(name));
+  await sleep(60);
+}
+async function refreshNow() {
+  await evalJS(`document.getElementById('refreshBtn').click()`);
+  await waitFor(`!document.getElementById('refreshBtn').classList.contains('spinning')`);
+  await sleep(60);
+}
+// Runs a scenario on wg0 and restores the mock and the selection afterwards.
+async function safetyStep(name, fn) {
+  await step(name, async () => {
+    await ensureMasked();
+    const saved = await mockEval(`return JSON.stringify({
+      files: mock.files, running: [...mock.running], autotunnel: mock.autotunnel, reresolve: mock.reresolve,
+      strictDns: mock.strictDns, shareTether: mock.shareTether, autoStart: mock.autoStart, notif: mock.notif
+    });`);
+    await clearToast();
+    try {
+      return await fn();
+    } finally {
+      await mockEval(`
+        const saved = JSON.parse(${JSON.stringify(saved)});
+        mock.running = new Set(saved.running);
+        delete saved.running;
+        Object.assign(mock, saved, { failNext: null, netinfo: null, dnsstatus: null });
+        mock.release();`);
+      await evalJS(DISCARD_EDITOR_JS);
+      await evalJS(`document.querySelectorAll('.backdrop.open .btn-secondary').forEach((b) => b.click())`);
+      await sleep(300);
+      await refreshNow();
+      await goTab('overview');
+      if (!(await evalJS(ifaceLoaded('wg0')))) await pickIface('wg0');
+      await waitFor(`document.querySelector('#overviewBody .hero-name')?.textContent === 'wg0'`);
+    }
+  });
+}
+
+// wg1 is selected while the snapshot is still wg0's: saving must not copy
+// wg0's config or rules into wg1.
+await safetyStep('stale-snapshot-is-never-saved-into-the-new-interface', async () => {
+  const written = {};
+  for (const [tab, buttons] of [['config', ['editConfigBtn', 'saveConfigBtn']], ['auto', ['saveAutoBtn']]]) {
+    await goTab(tab);
+    const events = await mockEval(`mock.holdMatch = "WANT='wg1'"; return mock.writeEvents.length;`);
+    await evalJS(`document.querySelector('#ifaceBar [data-switch="wg1"]').click()`);
+    await waitFor(`window.__MOCK_STATE__.held.length > 0`);
+    for (const id of buttons) {
+      await evalJS(`document.getElementById('${id}')?.click()`);
+      await sleep(150);
+    }
+    written[tab] = await mockEval(`return mock.writeEvents.slice(${events}).map((w) => w.path);`);
+    await mockEval(`mock.release();`);
+    await waitFor(ifaceLoaded('wg1'));
+    await pickIface('wg0');
+  }
+  return (written.config.length === 0 && written.auto.length === 0) || JSON.stringify(written);
+});
+
+await safetyStep('switch-blocks-every-action-until-own-snapshot-arrives', async () => {
+  const before = await mockEval(`return JSON.stringify(mock.files);`);
+  for (const tab of ['overview', 'auto', 'config', 'logs']) {
+    await goTab(tab);
+    if (tab === 'logs') await goLogTab('diag');
+    await mockEval(`mock.holdMatch = "WANT='wg1'";`);
+    await evalJS(`document.querySelector('#ifaceBar [data-switch="wg1"]').click()`);
+    await waitFor(`window.__MOCK_STATE__.held.length > 0`);
+    const mark = await execMark();
+    // wg1 is selected, the only snapshot is wg0's: press everything there is.
+    const live = await evalJS(`(() => {
+      const names = ['[data-ctrl]', '[data-resume-auto]', '[data-repair]', '[data-rr-sec]', '#runReresolveBtn', '#saveAutoBtn',
+        '#autoStartToggle', '#stayAwakeToggle', '#strictDnsToggle', '#shareTetherToggle', '#reresolveToggle',
+        '#editConfigBtn', '#saveConfigBtn', '#saveRestartBtn', '#deleteConfigBtn', '#copyConfigBtn'];
+      const enabled = names.filter((s) => [...document.querySelectorAll('.panel.active ' + s)].some((el) => !el.disabled && el.offsetParent));
+      for (const s of names) document.querySelectorAll(s).forEach((el) => el.click());
+      document.getElementById('modalDelConfirm').click();
+      return enabled;
+    })()`);
+    await sleep(150);
+    const editor = await evalJS(`document.getElementById('configEditWrap').style.display !== 'none' || document.getElementById('deleteIfaceModal').classList.contains('open')`);
+    const writes = (await execSince(mark)).filter(isWrite);
+    if (live.length || editor || writes.length) return JSON.stringify({ tab, writes, live, editor });
+    await mockEval(`mock.release();`);
+    await waitFor(ifaceLoaded('wg1'));
+    await sleep(60);
+    await evalJS(DISCARD_EDITOR_JS);
+    await pickIface('wg0');
+  }
+  if ((await mockEval(`return JSON.stringify(mock.files);`)) !== before) return 'files changed';
+  // The controls come back with wg1's own data.
+  await goTab('config');
+  await pickIface('wg1');
+  await clickReal('#editConfigBtn');
+  return (await evalJS(`document.getElementById('configEditor').value`)).includes(WG1_CONF_PRIV) || 'wg1 editor has other content';
+});
+
+await safetyStep('failed-switch-refresh-offers-retry', async () => {
+  await goTab('auto');
+  await failNext("WANT='wg1'", 'synthetic snapshot failure');
+  await evalJS(`document.querySelector('#ifaceBar [data-switch="wg1"]').click()`);
+  await waitFor(`Boolean(document.querySelector('#autoBody [data-retry-snapshot]'))`);
+  const state = await evalJS(`({
+    notice: document.getElementById('bridgeNotice').textContent,
+    save: Boolean(document.getElementById('saveAutoBtn'))
+  })`);
+  await goTab('config');
+  const edit = await evalJS(`document.getElementById('editConfigBtn').disabled && Boolean(document.querySelector('#configView [data-retry-snapshot]'))`);
+  await clickReal('#configView [data-retry-snapshot]');
+  await waitFor(`!document.getElementById('editConfigBtn').disabled`);
+  const recovered = await evalJS(`document.getElementById('bridgeNotice').style.display === 'none' && !document.querySelector('[data-retry-snapshot]')`);
+  return (state.notice.includes('synthetic snapshot failure') && !state.save && edit && recovered) ||
+    JSON.stringify({ state, edit, recovered });
+});
+
+await safetyStep('truncated-snapshot-is-a-failure-not-defaults', async () => {
+  await goTab('auto');
+  await evalJS(`(() => {
+    const orig = window.ksu.exec;
+    window.ksu.exec = (cmd, opts, cbName) => {
+      if (!cmd.includes("WANT='wg1'")) return orig(cmd, opts, cbName);
+      window.ksu.exec = orig;
+      const cb = window[cbName];
+      window[cbName] = (errno, stdout) => cb(0, stdout.slice(0, stdout.search(/===WGKSU_SEC\\w*:SETTINGS===/)), '');
+      return orig(cmd, opts, cbName);
+    };
+    document.querySelector('#ifaceBar [data-switch="wg1"]').click();
+  })()`);
+  await waitFor(`Boolean(document.querySelector('#autoBody [data-retry-snapshot]'))`);
+  return true;
+});
+
+await safetyStep('auto-tunnel-draft-stays-with-its-interface', async () => {
+  await goTab('auto');
+  const activeMode = `document.querySelector('[data-wifi-mode].active')?.dataset.wifiMode`;
+  await clickReal('[data-wifi-mode="include"]');
+  const mark = await execMark();
+  await pickIface('wg1');
+  const onWg1 = await evalJS(`({ mode: ${activeMode}, dirty: Boolean(document.getElementById('discardAutoBtn')) })`);
+  await pickIface('wg0');
+  const back = await evalJS(`({ mode: ${activeMode}, dirty: Boolean(document.getElementById('discardAutoBtn')) })`);
+  if (onWg1.mode !== 'ignore' || onWg1.dirty || back.mode !== 'include' || !back.dirty || (await execSince(mark)).some(isWrite)) {
+    return `draft lost or moved: ${JSON.stringify({ onWg1, back })}`;
+  }
+  // Discarding asks first; keeping leaves the draft alone.
+  await clickReal('#discardAutoBtn');
+  await waitFor(`document.getElementById('discardModal').classList.contains('open')`);
+  await clickReal('#modalDiscardCancel');
+  if ((await evalJS(activeMode)) !== 'include') return 'keep editing dropped the draft';
+  await clickReal('#discardAutoBtn');
+  await clickReal('#modalDiscardConfirm');
+  if ((await evalJS(activeMode)) !== 'exclude') return 'discard did not restore the saved rules';
+
+  // Save wg0's rules and move to wg1 while the write is still running.
+  await clickReal('[data-wifi-mode="include"]');
+  const wg1Before = await mockEval(`return JSON.stringify(mock.autotunnel.wg1);`);
+  await mockEval(`mock.holdMatch = "cat > '${WG}/autotunnel.wg0'";`);
+  await clearToast();
+  await clickReal('#saveAutoBtn');
+  await waitFor(`window.__MOCK_STATE__.held.length > 0`);
+  await pickIface('wg1');
+  // wg1's rules are off, so its mode buttons do not take pointer events.
+  await evalJS(`document.querySelector('[data-wifi-mode="always_on"]').click()`);
+  await mockEval(`mock.release();`);
+  const toast = await waitToast();
+  await waitFor(ifaceLoaded('wg1'));
+  await sleep(100);
+  const wg1Draft = await evalJS(`({ mode: ${activeMode}, dirty: Boolean(document.getElementById('discardAutoBtn')) })`);
+  const result = await mockEval(`return { wg0: mock.autotunnel.wg0.wifiMode, wg1: JSON.stringify(mock.autotunnel.wg1),
+    resumed: mock.execCalls.filter((c) => c.includes('auto-tunnel-resume')).slice(-1)[0] };`);
+  await pickIface('wg0');
+  const wg0Clean = await evalJS(`!document.getElementById('discardAutoBtn')`);
+  return (result.wg0 === 'include' && result.wg1 === wg1Before && result.resumed.includes("'wg0'") && wg0Clean &&
+    wg1Draft.mode === 'always_on' && wg1Draft.dirty && toast.text.startsWith('wg0: ') && !toast.error) ||
+    JSON.stringify({ result, wg1Draft, wg0Clean, toast });
+});
+
+await safetyStep('late-toggle-and-start-results-stay-with-their-interface', async () => {
+  await goTab('auto');
+  await mockEval(`mock.holdMatch = "disable 'wg0'";`);
+  await clickReal('#autoStartToggle');
+  await waitFor(`window.__MOCK_STATE__.held.length > 0`);
+  await mockEval(`mock.autoStart.wg1 = true;`);
+  await pickIface('wg1');
+  await mockEval(`mock.release();`);
+  await waitToast();
+  await sleep(60);
+  if (!(await evalJS(`document.getElementById('autoStartToggle').checked`))) return 'wg0 result was shown on wg1';
+
+  await goTab('overview');
+  await pickIface('wg0');
+  await mockEval(`mock.holdMatch = "restart 'wg0'";`);
+  await clickReal('[data-ctrl="restart"]');
+  await waitFor(`window.__MOCK_STATE__.held.length > 0`);
+  await evalJS(`document.querySelector('#ifaceBar [data-switch="wg1"]').click()`);
+  await waitFor(`document.querySelector('.hero-name')?.textContent === 'wg1'`);
+  const hero = await evalJS(`({
+    name: document.querySelector('.hero-name').textContent,
+    tag: document.getElementById('heroStatusTag').textContent.trim(),
+    locked: document.querySelector('[data-ctrl="start"]').disabled
+  })`);
+  await mockEval(`mock.release();`);
+  await waitFor(`!document.querySelector('[data-ctrl="start"]')?.disabled`);
+  return (hero.name === 'wg1' && hero.tag === 'Stopped' && hero.locked) || JSON.stringify(hero);
+});
+
+await safetyStep('create-waits-for-its-own-snapshot', async () => {
+  const create = async (name) => {
+    await evalJS(`document.querySelector('#ifaceBar [data-open-new]').click()`);
+    await waitFor(`document.getElementById('newIfaceModal').classList.contains('open')`);
+    await sleep(60);
+    await evalJS(`document.getElementById('newIfaceName').value = '${name}'; document.getElementById('modalNewCreate').click()`);
+    await waitFor(`Boolean(window.__MOCK_STATE__.files['${WG}/${name}.conf'])`);
+  };
+  const editorOpen = `document.getElementById('configEditWrap').style.display !== 'none'`;
+  // Another refresh (for wg0) is in flight while wg7 is created.
+  await mockEval(`mock.holdMatch = "WANT='wg0'";`);
+  await evalJS(`document.getElementById('refreshBtn').click()`);
+  await waitFor(`window.__MOCK_STATE__.held.length > 0`);
+  await create('wg7');
+  await sleep(250);
+  if (await evalJS(editorOpen)) return `editor opened on another config: ${(await evalJS(`document.getElementById('configEditor').value`)).slice(0, 60)}`;
+  await mockEval(`mock.release();`);
+  await waitFor(editorOpen);
+  const opened = await evalJS(`({ value: document.getElementById('configEditor').value, title: document.getElementById('configFileTitle').textContent })`);
+  if (opened.title !== 'wg7.conf' || !opened.value.includes(K.genPriv) || !opened.value.includes('REPLACE_WITH_SERVER')) {
+    return `wrong editor content: ${JSON.stringify(opened).slice(0, 160)}`;
+  }
+  await evalJS(DISCARD_EDITOR_JS);
+
+  // The snapshot of the new interface cannot be read: no editor at all.
+  await failNext("WANT='wg8'", 'synthetic snapshot failure');
+  await clearToast();
+  await create('wg8');
+  await waitFor(`Boolean(document.querySelector('#configView [data-retry-snapshot]'))`);
+  const toast = await waitToast();
+  const blocked = !(await evalJS(editorOpen)) && (await evalJS(`document.getElementById('editConfigBtn').disabled`));
+  return (blocked && toast.error && toast.text.includes('wg8')) || JSON.stringify({ blocked, toast });
+});
+
+await safetyStep('cancel-asks-only-for-unsaved-config-edits', async () => {
+  const modalOpen = `document.getElementById('discardModal').classList.contains('open')`;
+  const editorOpen = `document.getElementById('configEditWrap').style.display !== 'none'`;
+  await goTab('config');
+  await clickReal('#editConfigBtn');
+  await clickReal('#cancelEditBtn');
+  if ((await evalJS(modalOpen)) || (await evalJS(editorOpen))) return 'clean cancel must close at once';
+  await clickReal('#editConfigBtn');
+  await evalJS(`document.getElementById('configEditor').value += '# keep me\\n'`);
+  await clickReal('#cancelEditBtn');
+  const asked = await evalJS(`${modalOpen} && document.getElementById('discardModalDesc').textContent.includes('wg0.conf')`);
+  await clickReal('#modalDiscardCancel');
+  const kept = await evalJS(`${editorOpen} && !(${modalOpen}) && document.getElementById('configEditor').value.includes('# keep me')`);
+  await clickReal('#cancelEditBtn');
+  await clickReal('#modalDiscardConfirm');
+  const gone = await evalJS(`!(${editorOpen}) && document.getElementById('editConfigBtn').textContent === 'Edit Config'`);
+  return (asked && kept && gone) || JSON.stringify({ asked, kept, gone });
+});
+
+await safetyStep('ssid-like-a-section-header-stays-data', async () => {
+  const ssids = ['===WGKSU_SEC:SETTINGS===', 'RERESOLVE_INTERVAL=;reboot', `===WGKSU_SEC_${'0'.repeat(24)}:SETTINGS===`, 'AUTO_START=0'];
+  await mockEval(`mock.autotunnel.wg0.ssids = ${JSON.stringify(ssids)}; mock.files['${WG}/wg0.conf'] += '===WGKSU_SEC:SETTINGS===\\nSTAY_AWAKE=0\\n';`);
+  await refreshNow();
+  await goTab('auto');
+  const ui = await evalJS(`({
+    interval: document.querySelector('[data-rr-sec].active')?.dataset.rrSec,
+    autoStart: document.getElementById('autoStartToggle').checked,
+    stayAwake: document.getElementById('stayAwakeToggle').checked,
+    chips: document.querySelectorAll('.ssid-chip').length
+  })`);
+  await clickReal('#reresolveToggle');
+  await waitFor(`Boolean(window.__MOCK_STATE__.files['${WG}/reresolve.wg0'])`);
+  const written = await mockEval(`return mock.files['${WG}/reresolve.wg0'];`);
+  const markers = await mockEval(`return mock.execCalls.map((c) => (c.match(/WGKSU_SEC_([0-9a-f]{24}):IFACES/) || [])[1]).filter(Boolean);`);
+  return (ui.interval === '120' && ui.autoStart && ui.stayAwake && ui.chips === ssids.length &&
+    written === 'RERESOLVE_ENABLED=0\nRERESOLVE_INTERVAL=120\n' &&
+    markers.length > 1 && new Set(markers).size === markers.length) || JSON.stringify({ ui, written, markers: markers.length });
+});
+
+await safetyStep('invalid-stored-values-are-never-written-back', async () => {
+  await mockEval(`mock.reresolve.wg0.interval = ';reboot'; mock.autotunnel.wg0.wifiMode = 'include;reboot'; mock.autotunnel.wg0.sim1 = '$(reboot)';`);
+  await refreshNow();
+  await goTab('auto');
+  await clickReal('#reresolveToggle');
+  await waitFor(`Boolean(window.__MOCK_STATE__.files['${WG}/reresolve.wg0'])`);
+  await clickReal('#saveAutoBtn');
+  await waitFor(`Boolean(window.__MOCK_STATE__.files['${WG}/autotunnel.wg0'])`);
+  const files = await mockEval(`return [mock.files['${WG}/reresolve.wg0'], mock.files['${WG}/autotunnel.wg0']];`);
+  return (files[0] === 'RERESOLVE_ENABLED=0\nRERESOLVE_INTERVAL=120\n' &&
+    files[1] === 'AUTOTUNNEL_ENABLED=1\nWIFI_MODE=include\nMOBILE_SIM1=ignore\nMOBILE_SIM2=ignore\n') || JSON.stringify(files);
+});
+
+// The generated command itself, run by a real shell on real files.
+await safetyStep('snapshot-command-reads-settings-without-running-them', async () => {
+  await refreshNow();
+  const cmd = await mockEval(`return mock.execCalls.filter((c) => c.includes(':IFACES===')).slice(-1)[0];`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wgksu-snapshot-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'run'));
+    const write = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+    write('wg0.conf', '[Interface]\nPrivateKey = x'); // no trailing newline
+    write('autostart', 'AUTO_START=1\n');
+    write('autostart.wg0', 'AUTO_START=0\n');
+    write('stayawake', 'STAY_AWAKE=1\n');
+    write('reresolve.wg0', `RERESOLVE_INTERVAL=60\ntouch '${dir}/pwned'\nRERESOLVE_ENABLED=$(touch '${dir}/pwned')\n`);
+    write('autotunnel.wg0', `AUTOTUNNEL_ENABLED=1\nWIFI_MODE=include\n`);
+    write('autotunnel.wg0.ssids', `Home\ntouch '${dir}/pwned'`);
+    write('strictdns.wg0', 'STRICT_DNS=1\n');
+    write('sharetether.wg0', 'SHARE_TETHER=1\n');
+    write('run/manual_pause.wg0', '1\n');
+    const out = spawnSync('sh', ['-c', cmd.split(WG).join(dir)], { encoding: 'utf8' });
+    const sections = {};
+    let current = '';
+    for (const line of out.stdout.split('\n')) {
+      const m = line.match(/^===WGKSU_SEC_[0-9a-f]{24}:([A-Z0-9_]+)===$/);
+      if (m) sections[(current = m[1])] = [];
+      else if (current) sections[current].push(line);
+    }
+    const settings = (sections.SETTINGS || []).join('\n');
+    const want = ['AUTO_START=1\nAUTO_START=0', 'STAY_AWAKE=1', 'RERESOLVE_INTERVAL=60', 'WIFI_MODE=include', 'STRICT_DNS=1', 'SHARE_TETHER=1', 'MANUAL_PAUSED=1'];
+    const missing = want.filter((line) => !settings.includes(line));
+    return (out.status === 0 && !fs.existsSync(path.join(dir, 'pwned')) && missing.length === 0 && 'END' in sections &&
+      sections.AUTO_SSIDS[0] === 'Home') || JSON.stringify({ status: out.status, missing, settings, stderr: out.stderr });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await safetyStep('failed-commands-are-reported', async () => {
+  const cases = [
+    { tab: 'logs', button: '[data-repair]', command: "repair-routes 'wg0' force", ok: 'Routes and cache repaired' },
+    { tab: 'auto', button: '#runReresolveBtn', command: "reresolve-dns 'wg0'", ok: 'DNS re-resolve complete' },
+    { tab: 'auto', button: '#saveAutoBtn', command: "auto-tunnel-resume 'wg0'", ok: 'Auto-tunnel rules saved and applied' }
+  ];
+  const bad = [];
+  for (const { tab, button, command, ok } of cases) {
+    await goTab(tab);
+    if (tab === 'logs') await goLogTab('diag');
+    for (const stderr of ['synthetic refusal', '']) {
+      await failNext(command, stderr);
+      await clearToast();
+      await clickReal(button);
+      const failed = await waitToast();
+      if (!failed.error || failed.text.includes(ok) || !failed.text.includes(stderr || 'Runtime Log')) bad.push({ command, failed });
+      await waitFor(`!document.querySelector('${button}')?.disabled && !document.getElementById('refreshBtn').classList.contains('spinning')`);
+      if (await mockEval(`return mock.failNext;`)) bad.push({ command, unused: true });
+    }
+    await clearToast();
+    await clickReal(button);
+    const passedToast = await waitToast();
+    if (passedToast.error || passedToast.text !== ok) bad.push({ command, passedToast });
+    await waitFor(`!document.querySelector('${button}')?.disabled`);
+  }
+  return bad.length === 0 || JSON.stringify(bad);
+});
+
+await safetyStep('notification-switch-shows-real-state-and-failed-enable', async () => {
+  const html = fs.readFileSync(path.join(webroot, 'index.html'), 'utf8');
+  if (/id="notifToggle"[^>]*\schecked/.test(html)) return 'switch is on before its state is known';
+  await mockEval(`mock.notif = '0';`);
+  const toggle = `document.getElementById('notifToggle')`;
+  try {
+    await openSettings();
+    await waitFor(`!${toggle}.disabled && !${toggle}.checked`);
+    await failNext('notification enable', 'companion install failed');
+    await evalJS(`${toggle}.click()`);
+    const failed = await waitToast();
+    await waitFor(`!${toggle}.disabled`);
+    if (await evalJS(`${toggle}.checked`) || !failed.error || !failed.text.includes('companion install failed')) {
+      return `failed enable not reported: ${JSON.stringify(failed)}`;
+    }
+    await clearToast();
+    await evalJS(`${toggle}.click()`);
+    const passedToast = await waitToast();
+    return ((await evalJS(`${toggle}.checked`)) && !passedToast.error) || JSON.stringify(passedToast);
+  } finally {
+    await closeSettings();
+  }
+});
+
+await safetyStep('block-hint-only-when-a-start-is-refused', async () => {
+  const seen = {};
+  for (const mode of ['always_off', 'always_on']) {
+    await mockEval(`mock.autotunnel.wg1 = { enabled: true, wifiMode: '${mode}', sim1: 'ignore', sim2: 'ignore', ssids: [] };`);
+    await pickIface('wg1');
+    seen[mode] = await evalJS(`({
+      hint: document.querySelector('#overviewBody .hero-actions .notice')?.textContent || '',
+      primary: document.querySelector('[data-ctrl="start"]').classList.contains('btn-primary')
+    })`);
+    await pickIface('wg0');
+  }
+  return (seen.always_off.hint.includes('Start blocked') && !seen.always_off.primary &&
+    seen.always_on.hint === '' && seen.always_on.primary) || JSON.stringify(seen);
+});
+
+await safetyStep('strict-dns-and-tether-switches', async () => {
+  await goTab('auto');
+  await pickIface('wg1');
+  const checked = (id) => evalJS(`document.getElementById('${id}').checked`);
+  if ((await checked('strictDnsToggle')) || (await checked('shareTetherToggle'))) return 'switches must be off by default';
+  for (const [id, command, field] of [['strictDnsToggle', 'strict-dns', 'strictDns'], ['shareTetherToggle', 'share-tether', 'shareTether']]) {
+    for (const on of [true, false]) {
+      await clearToast();
+      const mark = await execMark();
+      await clickReal(`#${id}`);
+      const toast = await waitToast();
+      const calls = (await execSince(mark)).filter(isWrite);
+      const want = `'${WG}/wgksu' ${command} ${on ? 'enable' : 'disable'} 'wg1'`;
+      if (calls.length !== 1 || calls[0] !== want || toast.error || toast.text.includes('next time') ||
+          (await mockEval(`return mock.${field}.wg1;`)) !== on || (await checked(id)) !== on) {
+        return `${command} ${on}: ${JSON.stringify({ calls, toast })}`;
+      }
+    }
+    await failNext(`${command} enable`, `synthetic ${command} failure`);
+    await clearToast();
+    await clickReal(`#${id}`);
+    const failed = await waitToast();
+    await waitFor(`!document.getElementById('${id}').disabled`);
+    if (!failed.error || !failed.text.includes(`synthetic ${command} failure`) || (await checked(id))) return `${command} failure: ${JSON.stringify(failed)}`;
+    await waitFor(ifaceLoaded('wg1'));
+  }
+  // wg0 is running: strict DNS changes wait for its next start, sharing does not.
+  await pickIface('wg0');
+  await clearToast();
+  await clickReal('#strictDnsToggle');
+  const strict = await waitToast();
+  await clearToast();
+  await clickReal('#shareTetherToggle');
+  const share = await waitToast();
+  return (/next time the tunnel starts/.test(strict.text) && !/next time/.test(share.text)) || JSON.stringify({ strict, share });
+});
+
+await safetyStep('config-dns-is-not-shown-as-active-without-strict-dns', async () => {
+  const dnsCell = `(() => {
+    const cell = [...document.querySelectorAll('#overviewBody .cell')].find((c) => c.textContent.includes('Tunnel DNS'));
+    return cell.querySelector('.cell-val').innerText.replace(/\\s+/g, ' ').trim();
+  })()`;
+  const enforced = await evalJS(dnsCell);
+  await mockEval(`mock.strictDns.wg0 = false; mock.dnsstatus = 'DNS4=${S.dns4}\\nDNS4_IFACE=wg0\\nDNS_SERVERS=${S.dns4}\\nV4_MODE=off\\nV6_MODE=off\\nDOT_GUARD=0';`);
+  await refreshNow();
+  const off = await evalJS(dnsCell);
+  await mockEval(`mock.strictDns.wg0 = true; mock.dnsstatus = 'V4_MODE=off\\nV6_MODE=off\\nDOT_GUARD=0';`);
+  await refreshNow();
+  const waiting = await evalJS(dnsCell);
+  return (enforced.endsWith('Enforced') && off === 'Ignored (Strict DNS is off) Off' && waiting === 'Applies at the next start Off') ||
+    JSON.stringify({ enforced, off, waiting });
+});
+
+// A refresh that read the settings before they were changed answers later.
+await safetyStep('older-snapshot-never-undoes-a-saved-setting', async () => {
+  await goTab('auto');
+  const bad = [];
+  for (const [id, saved] of [
+    ['reresolveToggle', 'return mock.reresolve.wg0.enabled;'], ['strictDnsToggle', 'return mock.strictDns.wg0;'],
+    ['shareTetherToggle', 'return mock.shareTether.wg0;'], ['autoStartToggle', 'return mock.autoStart.wg0;']
+  ]) {
+    const checked = `document.getElementById('${id}').checked`;
+    const before = await evalJS(checked);
+    await mockEval(`mock.holdMatch = "WANT='wg0'";`);
+    await evalJS(`document.getElementById('refreshBtn').click()`);
+    await waitFor(`window.__MOCK_STATE__.held.length > 0`);
+    await clearToast();
+    await clickReal(`#${id}`);
+    await waitToast();
+    await mockEval(`mock.release();`);
+    await waitFor(`!document.getElementById('refreshBtn').classList.contains('spinning')`);
+    await sleep(100);
+    if ((await evalJS(checked)) === before || (await mockEval(saved)) === before) bad.push(id);
+  }
+  return bad.length === 0 || `undone: ${bad}`;
+});
+
+await safetyStep('reserved-names-cannot-write-settings', async () => {
+  await mockEval(`mock.files['${WG}/wg0.ssids.conf'] = mock.files['${WG}/wg1.conf'];`);
+  await refreshNow();
+  await goTab('auto');
+  await pickIface('wg0.ssids');
+  const mark = await execMark();
+  const bad = [];
+  for (const id of ['autoStartToggle', 'stayAwakeToggle', 'strictDnsToggle', 'shareTetherToggle', 'reresolveToggle', 'saveAutoBtn']) {
+    const checked = `document.getElementById('${id}').checked`;
+    const before = await evalJS(checked);
+    await clearToast();
+    await clickReal(`#${id}`);
+    const toast = await waitToast();
+    if (!toast.error || !toast.text.includes('reserved') || (await evalJS(checked)) !== before) bad.push({ id, toast });
+  }
+  const writes = (await execSince(mark)).filter(isWrite);
+  await pickIface('wg0');
+  return (bad.length === 0 && writes.length === 0) || JSON.stringify({ bad, writes });
+});
+
+await safetyStep('unusable-config-names-are-explained', async () => {
+  const notice = `(() => { const n = document.getElementById('bridgeNotice'); return n.style.display === 'none' ? '' : n.textContent; })()`;
+  await mockEval(`const files = mock.files; mock.files = { '${WG}/a-long-tunnel-name.conf': files['${WG}/wg1.conf'], ...files };`);
+  await refreshNow();
+  await evalJS(`document.querySelector('#ifaceBar [data-switch="a-long-tunnel-name"]').click()`);
+  await waitFor(`document.querySelector('[data-retry-snapshot]')`);
+  const shown = await evalJS(notice);
+  const controls = await evalJS(`document.querySelectorAll('.panel.active [data-ctrl]').length`);
+  await pickIface('wg0');
+  return (shown.includes('Invalid name') && controls === 0) || JSON.stringify({ shown, controls });
+});
+
+await safetyStep('reserved-names-are-refused', async () => {
+  const mark = await execMark();
+  await evalJS(`document.querySelector('#ifaceBar [data-open-new]').click()`);
+  await waitFor(`document.getElementById('newIfaceModal').classList.contains('open')`);
+  const accepted = [];
+  for (const name of ['conf', 'log', 'wg5.conf', 'wg0.ssids']) {
+    await clearToast();
+    await evalJS(`document.getElementById('newIfaceName').value = '${name}'; document.getElementById('modalNewCreate').click()`);
+    await sleep(120);
+    const toast = await toastInfo();
+    if (!toast.error || !toast.text.includes(name) || !toast.text.includes('reserved')) accepted.push(name);
+  }
+  const writes = (await execSince(mark)).filter((c) => c.includes('cat > ') || c.includes('genkey'));
+  return (accepted.length === 0 && writes.length === 0) || JSON.stringify({ accepted, writes });
+});
+
+await safetyStep('delete-removes-only-files-of-its-interface', async () => {
+  const remove = async (name) => {
+    await pickIface(name);
+    await clickReal('#deleteConfigBtn');
+    await waitFor(`document.getElementById('deleteIfaceModal').classList.contains('open')`);
+    await clickReal('#modalDelConfirm');
+    await waitFor(`!window.__MOCK_STATE__.files['${WG}/${name}.conf'] && !document.querySelector('#ifaceBar [data-switch="${name}"]')`);
+    await waitFor(`!document.getElementById('refreshBtn').classList.contains('spinning')`);
+    const rm = await mockEval(`return mock.execCalls.filter((c) => c.startsWith('rm -f ')).slice(-1)[0];`);
+    return [...rm.matchAll(/'([^']+)'/g)].map((m) => m[1].slice(WG.length + 1)).sort();
+  };
+  // A tunnel named "conf" may still exist from an older version.
+  const neighbours = ['autostart', 'dns', 'mtu', 'manual_pause', 'strictdns', 'autotunnel'];
+  await mockEval(`for (const n of ['conf', 'wg7', ...${JSON.stringify(neighbours)}]) mock.files['${WG}/' + n + '.conf'] = mock.files['${WG}/wg1.conf'];`);
+  await goTab('config');
+  await refreshNow();
+  const removed = await remove('wg7');
+  const want = ['wg7.conf', 'autostart.wg7', 'stayawake.wg7', 'reresolve.wg7', 'autotunnel.wg7', 'autotunnel.wg7.ssids',
+    'strictdns.wg7', 'sharetether.wg7', 'run/dns.wg7', 'run/mtu.wg7', 'run/manual_pause.wg7', '.reresolve_last.wg7'].sort();
+  if (JSON.stringify(removed) !== JSON.stringify(want)) return `wrong file list: ${removed}`;
+  await remove('conf');
+  const lost = await mockEval(`return ${JSON.stringify(neighbours)}.filter((n) => !mock.files['${WG}/' + n + '.conf']);`);
+  return lost.length === 0 || `other configs deleted: ${lost}`;
+});
+
+// 7. Commands and saved content are independent of masking.
 await step('command-invariance-and-no-mask-in-exec', async () => {
   await ensureMasked();
   await goTab('overview');
@@ -5446,16 +6010,18 @@ await step('command-invariance-and-no-mask-in-exec', async () => {
   await waitFor(`!document.getElementById('refreshBtn').classList.contains('spinning')`);
   await sleep(120);
   const maskedCmd = await evalJS(
-    `window.__MOCK_STATE__.execCalls.filter((c) => c.includes('===WGKSU_SEC:IFACES===')).slice(-1)[0] || ''`
+    `window.__MOCK_STATE__.execCalls.filter((c) => /===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(c)).slice(-1)[0] || ''`
   );
   await setPersistentRedaction(false);
   await evalJS(`document.getElementById('refreshBtn').click()`);
   await waitFor(`!document.getElementById('refreshBtn').classList.contains('spinning')`);
   await sleep(120);
   const unmaskedCmd = await evalJS(
-    `window.__MOCK_STATE__.execCalls.filter((c) => c.includes('===WGKSU_SEC:IFACES===')).slice(-1)[0] || ''`
+    `window.__MOCK_STATE__.execCalls.filter((c) => /===WGKSU_SEC_[0-9a-f]+:IFACES===/.test(c)).slice(-1)[0] || ''`
   );
   await setPersistentRedaction(true);
+  // Only the random section marker may differ between two requests.
+  const withoutMarker = (cmd) => cmd.replace(/WGKSU_SEC_[0-9a-f]+/g, 'WGKSU_SEC');
   const maskInExec = await evalJS(
     `window.__MOCK_STATE__.execCalls.some((c) => c.includes('•') || c.includes('●'))`
   );
@@ -5464,7 +6030,8 @@ await step('command-invariance-and-no-mask-in-exec', async () => {
   );
   return (
     Boolean(maskedCmd) &&
-    maskedCmd === unmaskedCmd &&
+    maskedCmd !== unmaskedCmd &&
+    withoutMarker(maskedCmd) === withoutMarker(unmaskedCmd) &&
     maskedCmd.includes('net-info') &&
     maskedCmd.includes('dns-status') &&
     maskedCmd.includes('dump') &&
@@ -5473,7 +6040,7 @@ await step('command-invariance-and-no-mask-in-exec', async () => {
   );
 });
 
-// 7. Responsive layout matrix (360 / 412 / 1280 x en / zh-CN / ru).
+// 8. Responsive layout matrix (360 / 412 / 1280 x en / zh-CN / ru).
 await step('responsive-layout-matrix', async () => {
   await ensureMasked();
   for (const [width, height, mobile] of [

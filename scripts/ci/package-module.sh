@@ -47,24 +47,42 @@ if [ -f "$companion_apk" ]; then
   companion_backup=$(mktemp "${TMPDIR:-/tmp}/wgksu-status-backup.XXXXXX")
   cp "$companion_apk" "$companion_backup"
 fi
-companion_tmp=$(mktemp "${TMPDIR:-/tmp}/wgksu-status.XXXXXX")
-rm -f "$companion_tmp"
-companion/build-apk.sh "$companion_tmp"
-cp "$companion_tmp" "$companion_apk"
+companion_entry=""
+if [ "${WGKSU_SKIP_COMPANION:-0}" = 1 ]; then
+  # Local builds without an Android SDK and JDK. `notification enable` then
+  # reports that the companion is not available.
+  echo "Packaging without the notification companion" >&2
+else
+  companion_tmp=$(mktemp "${TMPDIR:-/tmp}/wgksu-status.XXXXXX")
+  rm -f "$companion_tmp"
+  companion/build-apk.sh "$companion_tmp"
+  cp "$companion_tmp" "$companion_apk"
+  companion_entry=$companion_apk
+fi
 
-# Two private CLI entrypoints share a single static musl runtime. No
-# platform linker, Android SDK, compression loader or network needed.
+# A private routing helper with a static musl runtime. No platform linker or
+# Android SDK needed.
 "${ZIG:-zig}" cc -target aarch64-linux-musl -std=c11 -Oz -static -s \
   -Wall -Wextra -Werror -Wl,-z,max-page-size=65536 -Wl,--build-id=none \
-  tools/tetherctl/policy.c tools/tetherctl/withdraw.c -o wgksu-policy
-cp tools/tetherctl/ra-wrapper.sh wgksu-ra
-chmod 755 wgksu-ra
-cp tools/tetherctl/MUSL-COPYRIGHT third-party-notices.txt
+  tools/tetherctl/policy.c -o wgksu-policy
 
+{
+  tools_version=$(cat CORE_VERSION)
+  printf 'wg (wireguard-tools v%s) is licensed under GPL-2.0, see below.\n' "$tools_version"
+  printf 'Source: https://git.zx2c4.com/wireguard-tools/tag/?h=v%s\n' "$tools_version"
+  printf 'Build script: scripts/ci/build-wg.sh in the module repository.\n\n'
+  printf 'wgksu-policy statically links musl and Zig compiler_rt, see below.\n'
+  for notice in MUSL-COPYRIGHT ZIG-LICENSE GPL-2.0; do
+    printf '\n==================== %s ====================\n\n' "$notice"
+    cat "tools/licenses/$notice"
+  done
+} > third-party-notices.txt
+
+# shellcheck disable=SC2086 # The companion entry is one path or nothing.
 zip -qr "$package_tmp" \
-  META-INF webroot translations companion/wgksu-status.apk \
+  META-INF webroot translations $companion_entry \
   service.sh boot-completed.sh customize.sh uninstall.sh \
-  wgksu wg wgksu-ra wgksu-policy scripts/tether6-check.sh TETHER6_CN.md third-party-notices.txt wg0.conf.example \
+  wgksu wg wgksu-policy scripts/tether-check.sh third-party-notices.txt wg0.conf.example \
   module.prop
 
 mv -f "$package_tmp" "$package_path"
@@ -74,7 +92,7 @@ if [ "$generated_apk" = 1 ]; then
   else
     rm -f "$companion_apk"
   fi
-  rm -f "$companion_tmp"
+  [ -z "$companion_tmp" ] || rm -f "$companion_tmp"
   [ -z "$companion_backup" ] || rm -f "$companion_backup"
   companion_tmp=""
   companion_backup=""

@@ -19,6 +19,8 @@ done
 PATH="$tmp/bin:$PATH"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 any_running() { [ -f "$tmp/another-tunnel" ]; }
+any_shared_running() { [ -f "$tmp/shared-tunnel" ]; }
+disable_tether_offload() { :; }
 sync_dns_redirect() { echo DNS >> "$tmp/calls"; }
 restore_tether_offload() { echo offload >> "$tmp/calls"; }
 sync_tethering() { echo still-tunneled >> "$tmp/calls"; }
@@ -77,9 +79,19 @@ rm "$WGKSU_TEST_STATE/reject-ipt"
 sync_stopped_network
 seed_rules
 cp "$WGKSU_TEST_STATE/ipt4.filter" "$tmp/before"
-touch "$tmp/another-tunnel"
+touch "$tmp/another-tunnel" "$tmp/shared-tunnel"
 : > "$tmp/calls"
 sync_stopped_network
 cmp -s "$tmp/before" "$WGKSU_TEST_STATE/ipt4.filter" || fail 'partial stop dismantled live tunnel state'
 [ "$(cat "$tmp/calls")" = "$(printf 'DNS\nstill-tunneled')" ] || fail 'did not reconcile the remaining tunnel'
+# The remaining tunnel is not shared: the sharing rules must go away.
+rm "$tmp/shared-tunnel"
+echo sharing > "$wg_data/tether.active"
+printf '0: from all to 192.168.42.0/24 lookup 97\n%s\n' "$native_rule" > "$tmp/rules"
+printf '4 192.168.42.0/24 97\n' > "$wg_data/tether.rules"
+: > "$tmp/calls"
+sync_stopped_network
+[ "$(cat "$WGKSU_TEST_STATE/ipt4.filter")" = "$nativefilter" ] || fail 'kept sharing rules for an unshared tunnel'
+[ "$(cat "$tmp/rules")" = "$native_rule" ] || fail 'kept the return route for an unshared tunnel'
+[ "$(cat "$tmp/calls")" = "$(printf 'DNS\noffload')" ] || fail 'did not restore offload for an unshared tunnel'
 echo 'active USB last-tunnel Android handoff, interrupted cleanup and partial stop tests passed'

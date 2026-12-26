@@ -31,6 +31,7 @@ supervisor_has_work() {
 get_underlay_signature() {
   if [ "$tick" -ge 6 ]; then echo mobile; else echo wifi; fi
 }
+get_underlay_fingerprint() { get_underlay_signature; }
 notif_ensure_daemon() { :; }
 detect_network_state() { net_transport=wifi; net_wifi_ssid=test; net_sim_slot=unknown; }
 sync_status_notification() { notif_delivered=1; }
@@ -175,6 +176,44 @@ sample
 check 1005
 check 1012' ] || { cat "$test_tmp/storm.log" >&2; exit 1; }
 echo 'supervisor wake coalescing and elapsed sampling passed'
+
+# An endpoint route that cannot be restored: one immediate attempt, then only
+# the 120-second repair. A handoff and a new SSID still get a full repair.
+cat > "$test_tmp/repairs" <<'EOF'
+. "$TEST_LIB"
+daemon_claim_pidfile() { :; }
+daemon_with_pidfile_lock() { :; }
+daemon_keep_pidfile() { :; }
+daemon_release_pidfile() { :; }
+supervisor_has_work() { sup_notif=0; sup_autotunnel=1; sup_running=1; }
+any_running() { return 0; }
+any_shared_running() { return 1; }
+dns_policy_wanted() { return 1; }
+tick=0
+fake_now=1000
+date() { echo "$fake_now"; }
+get_underlay_signature() { if [ "$tick" -ge 28 ]; then echo mobile; else echo wifi; fi; }
+get_underlay_fingerprint() { if [ "$tick" -ge 28 ]; then echo c; elif [ "$tick" -ge 26 ]; then echo b; else echo a; fi; }
+detect_network_state() {
+  net_transport=wifi; net_sim_slot=none; net_wifi_ssid=Home
+  [ "$tick" -lt 26 ] || net_wifi_ssid=Cafe
+}
+auto_tunnel_apply_detected() { at_apply_changed=0; }
+endpoint_routes_missing() { [ "$tick" -ge 2 ] && [ "$tick" -lt 25 ]; }
+supervisor_reresolve() { :; }
+get_android_unvalidated_netids() { :; }
+repair_endpoint_routes() { echo "$tick:${2:-full}" >> "$TEST_LOG"; }
+supervisor_wait() {
+  tick=$((tick + 1)); fake_now=$((fake_now + 10))
+  [ "$tick" -lt 30 ] || exit 0
+}
+auto_tunnel_watch
+EOF
+TEST_LIB="$test_tmp/lib" TEST_LOG="$test_tmp/repairs.log" busybox=busybox \
+  "${WGKSU_TEST_SHELL:-sh}" "$test_tmp/repairs"
+actual=$(tr '\n' ' ' < "$test_tmp/repairs.log")
+[ "$actual" = '0:full 2:periodic 14:periodic 26:full 28:1 ' ] || { echo "FAIL: repairs: $actual" >&2; exit 1; }
+echo 'an unrestorable endpoint route does not repair forever, a new SSID is handled at once'
 
 cat > "$test_tmp/watcher" <<'EOF'
 . "$TEST_LIB"

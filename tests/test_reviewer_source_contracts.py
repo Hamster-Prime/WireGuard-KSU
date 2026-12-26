@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Static coverage for upgrade recovery, watcher backoff, and channel migration."""
+"""Static coverage for upgrade recovery and watcher backoff."""
 from pathlib import Path
-import re
 
 ROOT = Path(__file__).resolve().parents[1]
 wgksu = (ROOT / "wgksu").read_text(encoding="utf-8")
 customize = (ROOT / "customize.sh").read_text(encoding="utf-8")
-notifier = (ROOT / "companion/src/io/github/pengdingkang/wireguardksu/status/StatusNotifier.java").read_text(encoding="utf-8")
 
 # Existing supervisors publish a wake capability only after installing USR1;
 # enable/start/boot ensure paths signal rather than accepting a stale 300s wait.
@@ -80,19 +78,5 @@ watch = wgksu[wgksu.index("notif_watch() {") : wgksu.index('\n}\n\ncase "${1:-}"
 assert "notif_watch_retry_delay=1" in watch
 retry_logic = wgksu[wgksu.index("notif_watch_retry_reset() {") : wgksu.index("notif_run_inotifyd() {")]
 assert "-ge 30" in retry_logic
-
-# Preserve an explicitly blocked legacy channel, while still promoting the
-# old low-importance default. Keep user-adjustable presentation settings.
-assert re.search(
-    r"legacyChannel\.getImportance\(\)\s*==\s*NotificationManager\.IMPORTANCE_NONE\s*\?\s*NotificationManager\.IMPORTANCE_NONE\s*:\s*NotificationManager\.IMPORTANCE_DEFAULT",
-    notifier,
-)
-for prop in ("getSound()", "getAudioAttributes()", "shouldVibrate()", "shouldShowLights()", "canShowBadge()", "getLockscreenVisibility()"):
-    assert f"legacyChannel.{prop}" in notifier, f"legacy channel property is not migrated: {prop}"
-assert notifier.index("setVibrationPattern(legacyChannel.getVibrationPattern())") < notifier.index(
-    "enableVibration(legacyChannel.shouldVibrate())"
-)
-assert "setLightColor(legacyChannel.getLightColor())" in notifier
-assert notifier.index("nm.createNotificationChannel(ch)") < notifier.index("nm.deleteNotificationChannel(legacy)")
 
 print("reviewer source contracts passed")

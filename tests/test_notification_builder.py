@@ -68,20 +68,23 @@ SOURCES = {
         import android.content.Context;
         public class Notification {
             public static final String CATEGORY_SERVICE="service";
-            public static final int VISIBILITY_PUBLIC=1, FOREGROUND_SERVICE_IMMEDIATE=1;
+            public static final int VISIBILITY_PUBLIC=1, VISIBILITY_PRIVATE=0, FOREGROUND_SERVICE_IMMEDIATE=1;
             public PendingIntent contentIntent, deleteIntent;
             public boolean ongoing;
-            public String channelId;
+            public String channelId, title="", text="", sub="", big="";
+            public int visibility=99;
+            public Notification publicVersion;
             public final java.util.List<Action> actions = new java.util.ArrayList<>();
             public static class Action {
-                public String title; public PendingIntent intent;
+                public String title; public PendingIntent intent; public boolean authenticated;
                 public static class Builder {
                     final Action value = new Action();
                     public Builder(Object icon, String title, PendingIntent intent) { value.title=title; value.intent=intent; }
+                    public Builder setAuthenticationRequired(boolean x) { value.authenticated=x; return this; }
                     public Action build() { return value; }
                 }
             }
-            public static class BigTextStyle { public BigTextStyle bigText(String text) { return this; } }
+            public static class BigTextStyle { String value; public BigTextStyle bigText(String text) { value=text; return this; } }
             public static class Builder {
                 final Notification value = new Notification();
                 public Builder(Context c,String channel) { value.channelId=channel; }
@@ -89,20 +92,21 @@ SOURCES = {
                 public Builder setDeleteIntent(PendingIntent intent) { value.deleteIntent=intent; return this; }
                 public Builder addAction(Action action) { value.actions.add(action); return this; }
                 public Builder setSmallIcon(int x) { return this; }
-                public Builder setContentTitle(String x) { return this; }
-                public Builder setContentText(String x) { return this; }
-                public Builder setSubText(String x) { return this; }
+                public Builder setContentTitle(String x) { value.title=x; return this; }
+                public Builder setContentText(String x) { value.text=x; return this; }
+                public Builder setSubText(String x) { value.sub=x; return this; }
                 public Builder setOngoing(boolean x) { value.ongoing=x; return this; }
                 public Builder setOnlyAlertOnce(boolean x) { return this; }
                 public Builder setShowWhen(boolean x) { return this; }
                 public Builder setLocalOnly(boolean x) { return this; }
                 public Builder setCategory(String x) { return this; }
-                public Builder setVisibility(int x) { return this; }
+                public Builder setVisibility(int x) { value.visibility=x; return this; }
+                public Builder setPublicVersion(Notification x) { value.publicVersion=x; return this; }
                 public Builder setColor(int x) { return this; }
                 public Builder setAllowSystemGeneratedContextualActions(boolean x) { return this; }
                 public Builder setForegroundServiceBehavior(int x) { return this; }
                 public Builder setProgress(int x,int y,boolean z) { return this; }
-                public Builder setStyle(BigTextStyle style) { return this; }
+                public Builder setStyle(BigTextStyle style) { value.big=style.value; return this; }
                 public Notification build() { return value; }
             }
         }
@@ -118,11 +122,10 @@ SOURCES = {
             public boolean enabled=true;
             public final java.util.Set<String> deleted=new java.util.HashSet<>();
             public int creates, deletes;
-            public NotificationChannel legacy;
             public void createNotificationChannel(NotificationChannel channel) { creates++; lastChannel=channel; }
-            public void deleteNotificationChannel(String id) { deletes++; deleted.add(id); legacy=null; }
+            public void deleteNotificationChannel(String id) { deletes++; deleted.add(id); }
             public NotificationChannel getNotificationChannel(String id) {
-                return "wgksu_status_v1".equals(id) ? legacy : lastChannel;
+                return lastChannel!=null && lastChannel.id.equals(id) ? lastChannel : null;
             }
             public boolean areNotificationsEnabled() { return enabled; }
             public void notify(int id,Notification notification) { last=notification; }
@@ -138,21 +141,12 @@ SOURCES = {
             public CharSequence getName() { return name; }
             public void setName(CharSequence name) { this.name=name; }
             public int getImportance() { return importance; }
-            public Object getSound() { return null; }
-            public Object getAudioAttributes() { return null; }
-            public boolean shouldVibrate() { return false; }
-            public long[] getVibrationPattern() { return null; }
-            public boolean shouldShowLights() { return false; }
-            public int getLightColor() { return 0; }
-            public boolean canShowBadge() { return false; }
-            public int getLockscreenVisibility() { return Notification.VISIBILITY_PUBLIC; }
+            public int lockscreen=99;
             public void setSound(Object value,Object attrs) {}
             public void enableVibration(boolean value) {}
-            public void setVibrationPattern(long[] value) {}
             public void enableLights(boolean value) {}
-            public void setLightColor(int value) {}
             public void setShowBadge(boolean value) {}
-            public void setLockscreenVisibility(int value) {}
+            public void setLockscreenVisibility(int value) { lockscreen=value; }
         }
     """,
     "android/os/Build.java": "package android.os; public class Build { public static class VERSION { public static int SDK_INT=35; } }",
@@ -161,13 +155,13 @@ SOURCES = {
     "android/content/BroadcastReceiver.java": "package android.content; public abstract class BroadcastReceiver { public abstract void onReceive(Context context, Intent intent); public boolean isOrderedBroadcast() { return true; } public int result; public void setResultCode(int code) { result=code; } }",
     "android/widget/Toast.java": "package android.widget; import android.content.Context; public class Toast { public static final int LENGTH_LONG=1; public static Toast makeText(Context c,String text,int duration) { return new Toast(); } public void show() {} }",
     "android/R.java": "package android; public class R { public static class color { public static final int system_accent1_600=1,system_neutral2_500=2; } }",
-    "io/github/pengdingkang/wireguardksu/status/R.java": "package io.github.pengdingkang.wireguardksu.status; public class R { public static class drawable { public static final int ic_stat_wg=1,ic_stat_wg_off=2; } }",
-    "io/github/pengdingkang/wireguardksu/status/OpenPanelActivity.java": "package io.github.pengdingkang.wireguardksu.status; public class OpenPanelActivity {}",
-    "io/github/pengdingkang/wireguardksu/status/ActionReceiver.java": "package io.github.pengdingkang.wireguardksu.status; public class ActionReceiver {}",
+    "io/github/pengdingkang/wgstatus/R.java": "package io.github.pengdingkang.wgstatus; public class R { public static class drawable { public static final int ic_stat_wg=1,ic_stat_wg_off=2; } }",
+    "io/github/pengdingkang/wgstatus/OpenPanelActivity.java": "package io.github.pengdingkang.wgstatus; public class OpenPanelActivity {}",
+    "io/github/pengdingkang/wgstatus/ActionReceiver.java": "package io.github.pengdingkang.wgstatus; public class ActionReceiver {}",
     "NotificationContract.java": """
         import android.app.*;
         import android.content.*;
-        import io.github.pengdingkang.wireguardksu.status.*;
+        import io.github.pengdingkang.wgstatus.*;
         import java.util.Locale;
         public class NotificationContract {
             public static void main(String[] args) throws Exception {
@@ -178,23 +172,30 @@ SOURCES = {
                             android.os.Build.VERSION.SDK_INT=sdk;
                             Locale.setDefault(new Locale(lang));
                             Context context=new Context();
-                            int result=StatusNotifier.post(context,state,"wg0","10.0.0.2","fd00::2","1420","10.0.0.1","",blocked);
+                            int result=StatusNotifier.post(context,state,"wg0","10.0.0.2","fd00::2","1420","10.0.0.1","Wi-Fi Home_5G",blocked);
                             Notification n=context.manager.last;
                             if(result!=StatusNotifier.RESULT_POSTED) throw new AssertionError("Posted status must be acknowledged: "+state);
-                            if(!context.manager.deleted.contains("wgksu_status_v1")) throw new AssertionError("Legacy low-importance channel must be removed");
                             if(n.deleteIntent==null || n.deleteIntent.activity || n.deleteIntent.intent.target!=ActionReceiver.class ||
                                     !StatusNotifier.ACTION_DISMISSED.equals(n.deleteIntent.intent.action) ||
                                     (n.deleteIntent.flags & PendingIntent.FLAG_IMMUTABLE)==0)
                                 throw new AssertionError("Dismissal must notify the immutable ActionReceiver callback: "+state);
                             if(n==null || n.contentIntent!=null) throw new AssertionError("Status body must have no click operation: "+state);
-                            if(!"wgksu_status_v2".equals(n.channelId) || context.manager.lastChannel==null ||
-                                    !"wgksu_status_v2".equals(context.manager.lastChannel.id) ||
-                                    context.manager.lastChannel.importance!=NotificationManager.IMPORTANCE_DEFAULT)
-                                throw new AssertionError("Status channel must remain visible after upgrading old low-importance channel");
+                            NotificationChannel channel=context.manager.lastChannel;
+                            if(channel==null || !channel.id.equals(n.channelId) || channel.importance!=NotificationManager.IMPORTANCE_DEFAULT ||
+                                    channel.lockscreen!=Notification.VISIBILITY_PRIVATE)
+                                throw new AssertionError("Status channel must be visible, and private on the lock screen");
+                            // A locked phone may show that a VPN exists, not its addresses or the network name.
+                            Notification shown=n.publicVersion;
+                            if(n.visibility!=Notification.VISIBILITY_PRIVATE || shown==null) throw new AssertionError("Lock screen shows the full status: "+state);
+                            String visible=shown.title+shown.text+shown.sub+shown.big;
+                            for(String secret : new String[]{"10.0.0","fd00","Home_5G","wg0","1420","Blocked"})
+                                if(visible.contains(secret)) throw new AssertionError("Lock screen shows "+secret);
+                            if(shown.text.isEmpty() || !shown.actions.isEmpty()) throw new AssertionError("Bad lock screen version: "+state);
                             boolean running="running".equals(state), busy="starting".equals(state)||"stopping".equals(state);
                             if(n.ongoing != (running || busy)) throw new AssertionError("Only active/transition notifications should be pinned: "+state);
                             int panels=0;
                             for (Notification.Action action : n.actions) {
+                                if(action.authenticated != (sdk>=31)) throw new AssertionError("Action works on a locked phone: "+action.title);
                                 PendingIntent pi=action.intent;
                                 if(pi.activity) {
                                     panels++;
@@ -208,13 +209,6 @@ SOURCES = {
                             if(n.actions.size()!=(busy?1:2)) throw new AssertionError("Toggle availability changed: "+state);
                             cases++;
                         }
-                Context migrated=new Context();
-                migrated.manager.legacy=new NotificationChannel("wgksu_status_v1","old",NotificationManager.IMPORTANCE_LOW);
-                for(int tick=0;tick<3;tick++)
-                    StatusNotifier.post(migrated,"running","wg0","","","","","","");
-                if(migrated.manager.creates!=1 || migrated.manager.deletes!=1 ||
-                        migrated.manager.lastChannel.importance!=NotificationManager.IMPORTANCE_DEFAULT)
-                    throw new AssertionError("Channel migration repeated after v2 was ready");
                 Context renamed=new Context();
                 NotificationChannel original=new NotificationChannel(StatusNotifier.CHANNEL_ID,"Old name",NotificationManager.IMPORTANCE_NONE);
                 renamed.manager.lastChannel=original;
@@ -285,7 +279,7 @@ with tempfile.TemporaryDirectory(prefix="wgksu-notification-contract-") as tmp:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(textwrap.dedent(source), encoding="utf-8")
         java.append(str(file))
-    java.append(str(ROOT / "companion/src/io/github/pengdingkang/wireguardksu/status/StatusNotifier.java"))
-    java.append(str(ROOT / "companion/src/io/github/pengdingkang/wireguardksu/status/StatusReceiver.java"))
+    java.append(str(ROOT / "companion/src/io/github/pengdingkang/wgstatus/StatusNotifier.java"))
+    java.append(str(ROOT / "companion/src/io/github/pengdingkang/wgstatus/StatusReceiver.java"))
     subprocess.run(["javac", "-encoding", "UTF-8", "-d", str(root / "classes"), *java], check=True)
     subprocess.run(["java", "-cp", str(root / "classes"), "NotificationContract"], check=True)

@@ -49,23 +49,23 @@ export busybox
 . "$boot_lib"
 
 wg_data="$test_tmp/data"
-mkdir -p "$wg_data"
+mkdir -p "$wg_data/run"
 log_file="$test_tmp/error.log"
 WGKSU="$fake_worker"
 WGKSU_TEST_COUNT_FILE="$count_file"
 export WGKSU WGKSU_TEST_COUNT_FILE wg_data
 
-: > "$wg_data/autotunnel.pid"
-: > "$wg_data/notifwatch.pid"
+: > "$wg_data/run/autotunnel.pid"
+: > "$wg_data/run/notifwatch.pid"
 clear_stale_worker_pidfiles
-[ ! -e "$wg_data/autotunnel.pid" ] || fail "boot retained the stale supervisor pidfile"
-[ ! -e "$wg_data/notifwatch.pid" ] || fail "boot retained the stale notification pidfile"
+[ ! -e "$wg_data/run/autotunnel.pid" ] || fail "boot retained the stale supervisor pidfile"
+[ ! -e "$wg_data/run/notifwatch.pid" ] || fail "boot retained the stale notification pidfile"
 
 # A live worker from an in-place upgrade is stopped before its pidfile is
 # cleared; merely unlinking it could let the boot path launch a duplicate.
 sh "$fake_worker" auto-tunnel-watch &
 old_worker_pid=$!
-printf '%s\n' "$old_worker_pid" > "$wg_data/autotunnel.pid"
+printf '%s\n' "$old_worker_pid" > "$wg_data/run/autotunnel.pid"
 clear_stale_worker_pidfiles
 wait "$old_worker_pid" 2>/dev/null || true
 if kill -0 "$old_worker_pid" 2>/dev/null; then
@@ -74,21 +74,21 @@ fi
 # A process can disappear between kill -0 and /proc identity checks. A
 # later cleanup must reclaim any conservatively retained pidfile.
 clear_stale_worker_pidfiles
-[ ! -e "$wg_data/autotunnel.pid" ] || fail "boot retained a reaped supervisor pidfile"
+[ ! -e "$wg_data/run/autotunnel.pid" ] || fail "boot retained a reaped supervisor pidfile"
 
 echo "boot clears stale daemon pidfiles before ensure"
 
 # The notification watcher pidfile is checked against its own marker.
 sh "$fake_worker" notif-watch &
 old_notif_pid=$!
-printf '%s\n' "$old_notif_pid" > "$wg_data/notifwatch.pid"
+printf '%s\n' "$old_notif_pid" > "$wg_data/run/notifwatch.pid"
 clear_stale_worker_pidfiles
 wait "$old_notif_pid" 2>/dev/null || true
 if kill -0 "$old_notif_pid" 2>/dev/null; then
   fail "boot left the old notification watcher running"
 fi
 clear_stale_worker_pidfiles
-[ ! -e "$wg_data/notifwatch.pid" ] || fail "boot retained a reaped notification watcher pidfile"
+[ ! -e "$wg_data/run/notifwatch.pid" ] || fail "boot retained a reaped notification watcher pidfile"
 
 # A PID reused by an unrelated process must survive; only the stale claim goes.
 sh -c 'while :; do sleep 1; done' unrelated-app &
@@ -102,34 +102,34 @@ extra_pids="$extra_pids $lookalike_pid"
 sh "$fake_worker" auto-tunnel-watch &
 cross_pid=$!
 extra_pids="$extra_pids $cross_pid"
-printf '%s\n' "$reused_pid" > "$wg_data/autotunnel.pid"
-printf '%s\n' "$cross_pid" > "$wg_data/notifwatch.pid"
+printf '%s\n' "$reused_pid" > "$wg_data/run/autotunnel.pid"
+printf '%s\n' "$cross_pid" > "$wg_data/run/notifwatch.pid"
 clear_stale_worker_pidfiles
 kill -0 "$reused_pid" 2>/dev/null || fail "boot killed an unrelated process that reused the supervisor PID"
 kill -0 "$cross_pid" 2>/dev/null || fail "boot killed a supervisor listed in the notification pidfile"
-[ ! -e "$wg_data/autotunnel.pid" ] || fail "boot kept a supervisor pidfile owned by an unrelated process"
-[ ! -e "$wg_data/notifwatch.pid" ] || fail "boot kept a notification pidfile owned by another worker"
-printf '%s\n' "$lookalike_pid" > "$wg_data/autotunnel.pid"
+[ ! -e "$wg_data/run/autotunnel.pid" ] || fail "boot kept a supervisor pidfile owned by an unrelated process"
+[ ! -e "$wg_data/run/notifwatch.pid" ] || fail "boot kept a notification pidfile owned by another worker"
+printf '%s\n' "$lookalike_pid" > "$wg_data/run/autotunnel.pid"
 clear_stale_worker_pidfiles
 kill -0 "$lookalike_pid" 2>/dev/null || fail "boot matched a lookalike worker name by prefix"
-[ ! -e "$wg_data/autotunnel.pid" ] || fail "boot kept a pidfile owned by a lookalike process"
+[ ! -e "$wg_data/run/autotunnel.pid" ] || fail "boot kept a pidfile owned by a lookalike process"
 kill_extra_pids
 
 # Garbage and dead PIDs are discarded without signalling anything.
-printf 'not-a-pid\n' > "$wg_data/autotunnel.pid"
+printf 'not-a-pid\n' > "$wg_data/run/autotunnel.pid"
 sh -c 'exit 0' &
 dead_pid=$!
 wait "$dead_pid" 2>/dev/null || true
-printf '%s\n' "$dead_pid" > "$wg_data/notifwatch.pid"
+printf '%s\n' "$dead_pid" > "$wg_data/run/notifwatch.pid"
 clear_stale_worker_pidfiles
-[ ! -e "$wg_data/autotunnel.pid" ] || fail "boot kept a non-numeric pidfile"
-[ ! -e "$wg_data/notifwatch.pid" ] || fail "boot kept a dead worker pidfile"
+[ ! -e "$wg_data/run/autotunnel.pid" ] || fail "boot kept a non-numeric pidfile"
+[ ! -e "$wg_data/run/notifwatch.pid" ] || fail "boot kept a dead worker pidfile"
 
 # An old worker that ignores SIGTERM is escalated to SIGKILL.
 sh "$fake_worker" auto-tunnel-watch ignore-term &
 stubborn_pid=$!
 extra_pids="$extra_pids $stubborn_pid"
-printf '%s\n' "$stubborn_pid" > "$wg_data/autotunnel.pid"
+printf '%s\n' "$stubborn_pid" > "$wg_data/run/autotunnel.pid"
 clear_stale_worker_pidfiles
 wait "$stubborn_pid" 2>/dev/null || true
 if kill -0 "$stubborn_pid" 2>/dev/null; then
@@ -139,7 +139,7 @@ fi
 # preserving the claim then is intentional. Once the process is reaped, a
 # subsequent cleanup must remove it.
 clear_stale_worker_pidfiles
-[ ! -e "$wg_data/autotunnel.pid" ] || fail "boot retained a reaped supervisor pidfile"
+[ ! -e "$wg_data/run/autotunnel.pid" ] || fail "boot retained a reaped supervisor pidfile"
 extra_pids=""
 
 echo "boot stops only verified old workers"

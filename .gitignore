@@ -4,8 +4,8 @@ dist/
 companion/wgksu-status.apk
 companion/wgksu-status.jks
 wg
-/wgksu-ra
 /wgksu-policy
-/wgksu-proxy
 /third-party-notices.txt
 __pycache__/
+wgksu-proxy
+wgksu-ra

@@ -47,9 +47,9 @@ case "$1" in
       com.wireguard.ksu.status)
         [ -f "$WGKSU_TEST_LEGACY_PACKAGE" ] || exit 1
         echo 'package:/data/app/com.wireguard.ksu.status/base.apk' ;;
-      io.github.pengdingkang.wireguardksu.status)
+      io.github.pengdingkang.wgstatus)
         [ -f "$WGKSU_TEST_NEW_PACKAGE" ] || exit 1
-        echo 'package:/data/app/io.github.pengdingkang.wireguardksu.status/base.apk' ;;
+        echo 'package:/data/app/io.github.pengdingkang.wgstatus/base.apk' ;;
       *) exit 1 ;;
     esac
     ;;
@@ -97,10 +97,9 @@ install_module_fixture() {
   mkdir -p "$stage/companion"
   printf 'new companion APK fixture\n' > "$stage/companion/wgksu-status.apk"
   cp "$test_tmp/wg" "$stage/wg"
-  cp "$test_tmp/wg" "$stage/wgksu-ra"
   cp "$test_tmp/wg" "$stage/wgksu-policy"
   mkdir -p "$stage/scripts"
-  cp "$repo_dir/scripts/tether6-check.sh" "$stage/scripts/"
+  cp "$repo_dir/scripts/tether-check.sh" "$stage/scripts/"
   cp "$test_tmp/wgksu" "$stage/wgksu"
   cp "$repo_dir/service.sh" "$repo_dir/boot-completed.sh" "$stage/"
   chmod 644 "$stage/service.sh" "$stage/boot-completed.sh"
@@ -127,46 +126,30 @@ install_module_fixture fresh
 [ "$(cat "$test_data/mount_enabled")" = 0 ] || fail "default setting is not disabled"
 [ "$(cat "$test_data/root_framework")" = magisk ] || fail "framework was not recorded"
 [ -x "$stage/system/bin/wg" ] || fail "optional mounted command is missing"
-[ -x "$test_data/wgksu-ra" ] || fail "RA helper not installed"
-[ ! -e "$stage/system/bin/wgksu-ra" ] || fail "RA helper should be private"
 [ -x "$test_data/wgksu-policy" ] || fail "policy helper not installed"
 [ ! -e "$stage/system/bin/wgksu-policy" ] || fail "policy helper should be private"
 grep -q 'Installation complete' "$test_tmp/install-ui.log" ||
   fail "English installer messages were not loaded"
 
-# Upgrades from the old default-on companion must preserve notifications while
-# leaving fresh installations opt-in. An explicit saved choice always wins.
-touch "$WGKSU_TEST_LEGACY_PACKAGE"
-install_module_fixture legacy-notification-upgrade
-[ "$(cat "$test_data/notification")" = 'NOTIFICATION_ENABLED=1' ] ||
-  fail "legacy notification setting was not migrated"
-[ ! -f "$WGKSU_TEST_LEGACY_PACKAGE" ] || fail "legacy companion package was not removed"
+# An upgrade updates the companion of users who enabled notifications, and
+# leaves it alone for everybody else.
+printf 'NOTIFICATION_ENABLED=1\n' > "$test_data/notification"
+install_module_fixture enabled-notification-upgrade
+[ "$(cat "$test_data/notification")" = 'NOTIFICATION_ENABLED=1' ] || fail "upgrade changed the notification setting"
 [ -f "$WGKSU_TEST_NEW_PACKAGE" ] || fail "new companion APK was not installed during upgrade"
 grep -q '^pm install -r -g .*companion/wgksu-status.apk$' "$WGKSU_TEST_PM_LOG" ||
   fail "upgrade did not install the module's companion APK"
-grep -q 'pm grant io.github.pengdingkang.wireguardksu.status android.permission.POST_NOTIFICATIONS' "$WGKSU_TEST_PM_LOG" ||
+grep -q 'pm grant io.github.pengdingkang.wgstatus android.permission.POST_NOTIFICATIONS' "$WGKSU_TEST_PM_LOG" ||
   fail "upgrade did not grant notification permission"
-grep -q 'com.wireguard.ksu.status/.StatusReceiver.*com.wireguard.ksu.status.CANCEL' "$WGKSU_TEST_AM_LOG" ||
-  fail "legacy notification was not cancelled before package removal"
-grep -q 'io.github.pengdingkang.wireguardksu.status.UPDATE.*--es state stopped' "$WGKSU_TEST_AM_LOG" ||
+grep -q 'io.github.pengdingkang.wgstatus.UPDATE.*--es state stopped' "$WGKSU_TEST_AM_LOG" ||
   fail "upgrade did not publish an initial notification"
 
 printf 'NOTIFICATION_ENABLED=0\n' > "$test_data/notification"
 rm -f "$WGKSU_TEST_NEW_PACKAGE"
-touch "$WGKSU_TEST_LEGACY_PACKAGE"
 install_module_fixture disabled-notification-upgrade
 [ "$(cat "$test_data/notification")" = 'NOTIFICATION_ENABLED=0' ] ||
   fail "upgrade overwrote an explicit notification disable"
 [ ! -f "$WGKSU_TEST_NEW_PACKAGE" ] || fail "upgrade ignored an explicit notification disable"
-rm -f "$test_data/notification"
-
-# Very old installs may have had the package removed already while retaining
-# the legacy APK in /data/adb. That is also an upgrade signal, not a fresh opt-in.
-printf 'legacy companion APK fixture\n' > "$test_data/wgksu-status.apk"
-install_module_fixture stale-notification-apk-upgrade
-[ "$(cat "$test_data/notification")" = 'NOTIFICATION_ENABLED=1' ] ||
-  fail "stale legacy companion APK did not preserve notifications"
-[ ! -f "$test_data/wgksu-status.apk" ] || fail "stale legacy companion APK was retained"
 rm -f "$test_data/notification"
 
 WGKSU_TEST_SETTINGS_LOCALE=ru-RU,en-US install_module_fixture russian-language

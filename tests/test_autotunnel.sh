@@ -24,7 +24,7 @@ fail() {
   exit 1
 }
 
-mkdir -p "$test_data" "$test_module" "$test_bin" "$test_state/ifaces"
+mkdir -p "$test_data/run" "$test_module" "$test_bin" "$test_state/ifaces"
 cp -R "$repo_dir/translations" "$test_module/"
 cp "$repo_dir/tests/helpers/busybox" "$test_bin/busybox"
 chmod 755 "$test_bin/busybox"
@@ -234,6 +234,17 @@ esac
 exit 0
 EOF
 
+cat > "$test_bin/iptables-restore" <<'EOF'
+#!/bin/sh
+cat >> "$WGKSU_TEST_STATE/ipt.log"
+exit 0
+EOF
+cat > "$test_bin/ip6tables-restore" <<'EOF'
+#!/bin/sh
+cat >> "$WGKSU_TEST_STATE/ipt.log"
+exit 0
+EOF
+
 cat > "$test_bin/ip6tables" <<'EOF'
 #!/bin/sh
 WGKSU_IPT_FAM=6 exec "$(dirname "$0")/iptables" "$@"
@@ -392,7 +403,7 @@ printf 'default dev rmnet1 mtu 1432\n' > "$test_state/table.6.rmnet1"
 : > "$test_state/ipt.log"
 run_wgksu start wg0 >/dev/null
 [ "$(cat "$test_state/ifaces/wg0.mtu")" = "1352" ] || fail "expected cellular safe MTU 1352, got $(cat "$test_state/ifaces/wg0.mtu")"
-grep -q 'WGKSU_MSS -o wg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu' "$test_state/ipt.log" || fail "missing TCPMSS clamp rule on wg0"
+grep -q -- '-A WGKSU_MSS -o wg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu' "$test_state/ipt.log" || fail "missing TCPMSS clamp rule on wg0"
 
 # Switch back to Wi-Fi (1500) and repair-routes -> restores 1420
 printf 'wlan0\n' > "$test_state/default_table.4"
@@ -468,12 +479,12 @@ printf 'Home WiFi 5G\n' > "$test_data/autotunnel.wg0.ssids"
 # Start on Coffee Shop Wi-Fi -> runs normally
 WGKSU_TEST_TRANSPORT=wifi WGKSU_TEST_WIFI_SSID="Coffee Shop" run_wgksu start wg0 >/dev/null
 [ -f "$test_state/ifaces/wg0.up" ] || fail "wg0 should be up before manual stop test"
-[ ! -f "$test_data/manual_pause.wg0" ] || fail "manual_pause should be clear after start"
+[ ! -f "$test_data/run/manual_pause.wg0" ] || fail "manual_pause should be clear after start"
 
 # Manual stop -> sets manual_pause.wg0; Auto-Tunnel MUST NOT restart even on Coffee Shop or SIM 1!
 run_wgksu stop wg0 >/dev/null
 [ ! -f "$test_state/ifaces/wg0.up" ] || fail "wg0 should be down after manual stop"
-[ -f "$test_data/manual_pause.wg0" ] || fail "manual stop did not create manual_pause.wg0"
+[ -f "$test_data/run/manual_pause.wg0" ] || fail "manual stop did not create manual_pause.wg0"
 WGKSU_TEST_TRANSPORT=wifi WGKSU_TEST_WIFI_SSID="Coffee Shop" run_wgksu auto-tunnel-apply wg0
 [ ! -f "$test_state/ifaces/wg0.up" ] || fail "auto-tunnel restarted wg0 on Wi-Fi despite manual stop!"
 WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4 run_wgksu auto-tunnel-apply wg0
@@ -481,7 +492,7 @@ WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4 run_wgksu auto-tunnel-apply 
 
 # auto-tunnel-resume while on Home WiFi 5G -> clears manual_pause without starting, then leaving Home WiFi auto-starts!
 WGKSU_TEST_TRANSPORT=wifi WGKSU_TEST_WIFI_SSID="Home WiFi 5G" run_wgksu auto-tunnel-resume wg0 >/dev/null
-[ ! -f "$test_data/manual_pause.wg0" ] || fail "auto-tunnel-resume did not clear manual_pause.wg0"
+[ ! -f "$test_data/run/manual_pause.wg0" ] || fail "auto-tunnel-resume did not clear manual_pause.wg0"
 [ ! -f "$test_state/ifaces/wg0.up" ] || fail "wg0 should stay down on blacklisted Home WiFi after resume"
 WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4 run_wgksu auto-tunnel-apply wg0
 [ -f "$test_state/ifaces/wg0.up" ] || fail "wg0 did not auto-start on SIM 1 after auto-tunnel-resume!"
@@ -489,14 +500,14 @@ WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4 run_wgksu auto-tunnel-apply 
 # Automatic stop on Home WiFi MUST NOT create manual_pause -> leaving Home WiFi auto-starts again!
 WGKSU_TEST_TRANSPORT=wifi WGKSU_TEST_WIFI_SSID="Home WiFi 5G" run_wgksu auto-tunnel-apply wg0
 [ ! -f "$test_state/ifaces/wg0.up" ] || fail "wg0 did not auto-stop on Home WiFi"
-[ ! -f "$test_data/manual_pause.wg0" ] || fail "automatic stop wrongly set manual_pause.wg0!"
+[ ! -f "$test_data/run/manual_pause.wg0" ] || fail "automatic stop wrongly set manual_pause.wg0!"
 WGKSU_TEST_TRANSPORT=wifi WGKSU_TEST_WIFI_SSID="Office 5G" run_wgksu auto-tunnel-apply wg0
 [ -f "$test_state/ifaces/wg0.up" ] || fail "wg0 did not auto-start after automatic stop!"
 
 run_wgksu stop wg0 >/dev/null
 
 echo "9. Watcher retries a transient start failure on unchanged SIM 1, without hammering or ignoring pause"
-rm -f "$test_data/manual_pause.wg0"
+rm -f "$test_data/run/manual_pause.wg0"
 : > "$test_state/fail-setconf"
 : > "$wg_log_file"
 # Advance only the watcher's 10-second sleep without real waits; its workers
@@ -518,11 +529,11 @@ sleep() {
       ;;
     2)
       [ "$(grep -c '^wg setconf wg0 ' "$WGKSU_TEST_WG_LOG")" = 1 ] || exit 1
-      : > "$wg_data/manual_pause.wg0"
+      : > "$wg_data/run/manual_pause.wg0"
       ;;
     4)
       [ ! -f "$WGKSU_TEST_STATE/ifaces/wg0.exists" ] || exit 1
-      rm -f "$wg_data/manual_pause.wg0"
+      rm -f "$wg_data/run/manual_pause.wg0"
       ;;
     7)
       [ "$(grep -c '^wg setconf wg0 ' "$WGKSU_TEST_WG_LOG")" = 2 ] || exit 1
@@ -561,7 +572,7 @@ EOF
 awk '$0 == "case \"$1\" in" { print "supervisor_wait() { sleep \"$1\"; }" } { print }' "$test_wgksu" >> "$watch_runner"
 WGKSU_TEST_TRANSPORT=wifi run_wgksu auto-tunnel-watch || fail "always_on was blocked when Android hid the Wi-Fi SSID"
 run_wgksu stop wg0 >/dev/null
-rm -f "$test_data/manual_pause.wg0" "$test_data/autotunnel.wg0"
+rm -f "$test_data/run/manual_pause.wg0" "$test_data/autotunnel.wg0"
 WGKSU_TEST_TRANSPORT=wifi run_wgksu start wg0 >/dev/null
 cat > "$test_data/autotunnel.wg0" <<'EOF'
 AUTOTUNNEL_ENABLED=1
@@ -584,4 +595,53 @@ EOF
 awk '$0 == "case \"$1\" in" { print "supervisor_wait() { sleep \"$1\"; }" } { print }' "$test_wgksu" >> "$watch_runner"
 WGKSU_TEST_TRANSPORT=wifi run_wgksu auto-tunnel-watch || fail "always_off was blocked when Android hid the Wi-Fi SSID"
 run_wgksu stop wg0 >/dev/null
+
+echo "11. With no tunnel running, a network change is handled on the next tick, not after a minute"
+rm -f "$test_data/run/manual_pause.wg0"
+cat > "$test_data/autotunnel.wg0" <<'EOF'
+AUTOTUNNEL_ENABLED=1
+WIFI_MODE=exclude
+MOBILE_SIM1=on
+MOBILE_SIM2=ignore
+EOF
+printf 'Home WiFi 5G\n' > "$test_data/autotunnel.wg0.ssids"
+printf 'default via 192.168.1.1 dev wlan0\n' > "$test_state/table.4.wlan0"
+watch_runner="$test_tmp/test-watch-handoff"
+cat > "$watch_runner" <<'EOF'
+watch_tick=0
+watch_now=1000
+date() { echo "$watch_now"; }
+sleep() {
+  [ "$1" = 10 ] || { command sleep "$@"; return; }
+  watch_tick=$((watch_tick + 1))
+  watch_now=$((watch_now + $1))
+  case "$watch_tick" in
+    1) [ ! -f "$WGKSU_TEST_STATE/ifaces/wg0.up" ] || exit 1 ;;
+    2)
+      # Leaving home: Android switches to SIM 1 (subscription 4).
+      export WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4
+      printf 'rmnet_data2\n' > "$WGKSU_TEST_STATE/default_table.4"
+      printf 'default dev rmnet_data2\n' > "$WGKSU_TEST_STATE/table.4.rmnet_data2"
+      printf 'default dev rmnet_data2 table rmnet_data2\n' > "$WGKSU_TEST_STATE/underlay4"
+      ;;
+    3)
+      [ -f "$WGKSU_TEST_STATE/ifaces/wg0.up" ] || exit 1
+      exit 0
+      ;;
+  esac
+}
+EOF
+awk '$0 == "case \"$1\" in" { print "supervisor_wait() { sleep \"$1\"; }" } { print }' "$test_wgksu" >> "$watch_runner"
+WGKSU_TEST_TRANSPORT=wifi WGKSU_TEST_WIFI_SSID="Home WiFi 5G" run_wgksu auto-tunnel-watch ||
+  fail "Auto-Tunnel did not react to leaving Wi-Fi within one tick"
+
+echo "12. auto-tunnel-resume reports a tunnel that failed to start, not an idle one"
+run_wgksu stop wg0 >/dev/null
+WGKSU_TEST_TRANSPORT=wifi WGKSU_TEST_WIFI_SSID="Home WiFi 5G" run_wgksu auto-tunnel-resume wg0 >/dev/null ||
+  fail "resume failed although the rules keep the tunnel down"
+: > "$test_state/fail-setconf"
+if WGKSU_TEST_TRANSPORT=mobile WGKSU_TEST_ACTIVE_SUB=4 run_wgksu auto-tunnel-resume wg0 >/dev/null 2>&1; then
+  fail "resume hid a failed start"
+fi
+rm "$test_state/fail-setconf"
 echo "all auto-tunnel and Wi-Fi->Mobile switch tests passed"

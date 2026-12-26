@@ -1,10 +1,22 @@
 # WireGuard KSU v1.3.1
 
-## Notification upgrade repair
+## New per-tunnel options, off by default
 
-- Restore and refresh the status companion during upgrades when notifications are enabled, rather than relying only on a later boot watcher.
-- Preserve the legacy notification choice and immediately re-install/grant the renamed companion and publish an initial status.
-- Use a new default-importance notification channel so status icons remain visible on Android 17 and devices retaining an older low-importance channel.
+- **Strict DNS** (`wgksu strict-dns enable <interface>`): the whole device uses the tunnel's `DNS =` servers while it runs. When off, `DNS =` is ignored, as in v1.3.0. See the README for the device-wide effects.
+- **Sharing with hotspot and USB clients** (`wgksu share-tether enable <interface>`): clients can use the tunnel over IPv4. Their IPv6 is blocked only for a full tunnel.
+- **Auto-Tunnel**: start and stop tunnels by Wi-Fi name or active SIM, normally within about 10 seconds of a network change. Stopping a tunnel by hand pauses its rules.
+- **Status notification** (`wgksu notification enable`): installs a small companion app and removes it again when disabled. The lock screen shows no addresses or network names, and the buttons require unlocking on Android 12 and later.
+
+## Dual-stack tunnels
+
+- Support IPv6 addresses, endpoints and `AllowedIPs`. Adapt the MTU and TCP MSS to the current network.
+- Skip an `AllowedIPs` route that matches the network the phone is connected to, instead of failing to start.
+- Undo a failed start completely, and refuse a second tunnel that would take over the routes of a running one.
+- When an endpoint's domain name moves to a new address, look it up on the physical network if the tunnel itself no longer works.
+
+## Uninstalling
+
+- After an uninstall, restore changed Android settings and remove the companion app once the next boot has completed. Stop all tunnels before you *disable* the module: a disabled module cannot restore anything.
 
 ## Boot autostart and route recovery
 

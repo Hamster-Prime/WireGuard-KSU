@@ -29,21 +29,22 @@ webroot/locales/zh-CN.json
 translations/en/strings.sh
 translations/ru/strings.sh
 translations/zh/strings.sh
-companion/wgksu-status.apk
 service.sh
 boot-completed.sh
 customize.sh
 uninstall.sh
 wgksu
 wg
-wgksu-ra
 wgksu-policy
-scripts/tether6-check.sh
-TETHER6_CN.md
+scripts/tether-check.sh
 third-party-notices.txt
 wg0.conf.example
 module.prop
 "
+
+if [ "${WGKSU_SKIP_COMPANION:-0}" != 1 ]; then
+  required_paths="$required_paths companion/wgksu-status.apk"
+fi
 
 for required_path in $required_paths; do
   if ! grep -Fxq "$required_path" "$package_list"; then
@@ -60,29 +61,35 @@ done
 # The companion is generated during packaging, so compare its APK container
 # structure rather than against a checked-in binary. This ensures the module
 # contains a complete Android package without retaining generated artifacts.
-unzip -p "$package_path" companion/wgksu-status.apk > "${package_list}.apk"
-unzip -tq "${package_list}.apk"
-apk_entries=$(unzip -Z -1 "${package_list}.apk")
-for apk_entry in AndroidManifest.xml classes.dex resources.arsc; do
-  if ! printf '%s\n' "$apk_entries" | grep -Fxq "$apk_entry"; then
-    echo "Companion APK is missing $apk_entry" >&2
+if [ "${WGKSU_SKIP_COMPANION:-0}" != 1 ]; then
+  unzip -p "$package_path" companion/wgksu-status.apk > "${package_list}.apk"
+  unzip -tq "${package_list}.apk"
+  apk_entries=$(unzip -Z -1 "${package_list}.apk")
+  for apk_entry in AndroidManifest.xml classes.dex resources.arsc; do
+    if ! printf '%s\n' "$apk_entries" | grep -Fxq "$apk_entry"; then
+      echo "Companion APK is missing $apk_entry" >&2
+      exit 1
+    fi
+  done
+  rm -f "${package_list}.apk"
+fi
+
+if [ "$(unzip -p "$package_path" wgksu-policy | wc -c)" -gt 131072 ]; then
+  echo "Oversized private routing helper" >&2; exit 1
+fi
+
+for notice in 'GNU GENERAL PUBLIC LICENSE' 'Zig contributors' 'musl as a whole'; do
+  if ! unzip -p "$package_path" third-party-notices.txt | grep -Fq "$notice"; then
+    echo "third-party-notices.txt is missing: $notice" >&2
     exit 1
   fi
 done
-rm -f "${package_list}.apk"
-
-# Catch accidental reintroduction of two separate language runtimes.
-if [ "$(unzip -p "$package_path" wgksu-policy | wc -c)" -gt 131072 ] ||
-    [ "$(unzip -p "$package_path" wgksu-ra | wc -c)" -gt 512 ]; then
-  echo "Oversized private routing helper" >&2; exit 1
-fi
 
 for forbidden_pattern in \
   '^\.git/' \
   '^\.github/' \
   '^tests/' \
   '^scripts/ci/' \
-  '^wgksu-proxy$' \
   '^README\.md$' \
   '^LICENSE$' \
   '^changelog\.md$' \

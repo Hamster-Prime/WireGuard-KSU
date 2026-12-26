@@ -254,6 +254,33 @@ def check_redaction_invariants(html: str) -> None:
     )
 
 
+def check_shell_and_settings(html: str, locales: dict[str, dict[str, str]]) -> None:
+    require(
+        not re.search(r'(?:^|[;&|{\s])\.\s+\\?["\']?\$\{?WG_DATA', html),
+        "WebUI shell commands must not source settings files",
+    )
+    require(
+        "crypto.getRandomValues" in html and "echo '===WGKSU_SEC:" not in html,
+        "snapshot sections must use a random per-request marker",
+    )
+    for name in ("manual_pause", "dns", "mtu"):
+        require(
+            not re.search(rf"\$(?:WG_DATA|\{{WG_DATA\}})/{name}\.", html),
+            f"{name}.<iface> lives in the run directory",
+        )
+    texts = [html, *("\n".join(values.values()) for values in locales.values())]
+    require(
+        not any("wgstatus" in text or "ksu.status" in text for text in texts),
+        "the companion package ID must not appear in the WebUI",
+    )
+    # Keys chosen at run time are not covered by the t('key') check above.
+    for key in (
+        "dnsIgnored", "dnsAfterRestart", "strictDns", "strictDnsHint", "strictDnsEnabled",
+        "strictDnsDisabled", "shareTether", "shareTetherHint", "shareTetherEnabled", "shareTetherDisabled",
+    ):
+        require(key in locales["en"], f"missing locale key: {key}")
+
+
 def resource_index(res_root: Path) -> set[tuple[str, str]]:
     resources: set[tuple[str, str]] = set()
     for path in res_root.rglob("*.xml"):
@@ -300,8 +327,9 @@ def check_xml_resources() -> None:
                 f"{path.relative_to(ROOT)} references missing R.{res_type}.{name}",
             )
 
-    notifier = ROOT / "companion/src/io/github/pengdingkang/wireguardksu/status/StatusNotifier.java"
-    require(notifier.is_file(), "missing StatusNotifier.java")
+    notifiers = sorted(java_root.rglob("StatusNotifier.java"))
+    require(len(notifiers) == 1, f"expected exactly one StatusNotifier.java, found {len(notifiers)}")
+    notifier = notifiers[0]
     notifier_text = notifier.read_text(encoding="utf-8")
     notification_icons = set(re.findall(r"R\.drawable\.(ic_stat_[A-Za-z0-9_]+)", notifier_text))
     require(
@@ -549,6 +577,7 @@ def main() -> None:
     check_locales(locales, html)
     check_offline_webui(html)
     check_redaction_invariants(html)
+    check_shell_and_settings(html, locales)
     check_xml_resources()
     print("webui static checks passed")
 

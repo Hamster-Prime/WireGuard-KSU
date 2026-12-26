@@ -132,7 +132,7 @@ expect_count() {
 
 # Compare the same files with the function used by wgksu status, including
 # the migration case where an existing per-interface file is just comments.
-sed -n '/^get_autostart() {/,/^}/p' "$repo_dir/wgksu" > "$tmp/get-autostart"
+sed -n '/^read_setting() {/,/^}/p; /^get_autostart() {/,/^}/p' "$repo_dir/wgksu" > "$tmp/get-autostart"
 # shellcheck disable=SC1091
 . "$tmp/get-autostart"
 export wg_data="$data" autostart_file="$data/autostart"

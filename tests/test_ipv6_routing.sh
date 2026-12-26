@@ -24,7 +24,7 @@ fail() {
   exit 1
 }
 
-mkdir -p "$test_data" "$test_module" "$test_bin" "$test_state/ifaces"
+mkdir -p "$test_data/run" "$test_module" "$test_bin" "$test_state/ifaces"
 cp -R "$repo_dir/translations" "$test_module/"
 cp "$repo_dir/tests/helpers/busybox" "$test_bin/busybox"
 chmod 755 "$test_bin/busybox"
@@ -260,15 +260,14 @@ PY
         printf '22000:\tfrom all fwmark 0x0/0xffff iif lo lookup wlan0\n'
         ;;
       add)
-        printf '1:\tfrom all lookup main\n' >> "$rule_file"
+        case "$*" in *' pref 1') ;; *) exit 1 ;; esac
+        printf '1:\t%s\n' "${*% pref 1}" | sed 's|/128 lookup| lookup|' >> "$rule_file"
         ;;
       del)
-        if [ -s "$rule_file" ]; then
-          awk 'NR > 1 { print }' "$rule_file" > "$rule_file.tmp"
-          mv "$rule_file.tmp" "$rule_file"
-        else
-          exit 1
-        fi
+        row=$(printf '1:\t%s' "${*% pref 1}" | sed 's|/128 lookup| lookup|')
+        grep -Fxq "$row" "$rule_file" || exit 1
+        grep -Fvx "$row" "$rule_file" > "$rule_file.tmp" || true
+        mv "$rule_file.tmp" "$rule_file"
         ;;
     esac
     ;;
@@ -333,6 +332,14 @@ printf 'default via fe80::1 dev wlan0 table wlan0 proto ra metric 1024\n' > "$te
 echo "1. Dual-stack CRLF + multiline Address config pins IPv6 endpoint and adds IPv6 policy rule"
 printf '[Interface]\r\nPrivateKey = priv0\r\nAddress = 10.0.0.2/32 # v4\r\nAddress = fd00:1234::2/128 # v6\r\nDNS = 1.1.1.1, 2606:4700:4700::1111\r\nMTU = 1380 # custom\r\n\r\n[Peer]\r\nPublicKey = pub0\r\nEndpoint = [2001:db8::1]:51820\r\nAllowedIPs = 0.0.0.0/0, ::/0\r\n' > "$test_data/wg0.conf"
 
+printf 'STRICT_DNS=1\n' > "$test_data/strictdns.wg0"
+# The general rules, without the ones for the tunnel's own IPv6 DNS servers.
+policy_rules() {
+  case "$1" in
+    4) grep -c '^1:.from all lookup main$' "$test_state/rules4" || true ;;
+    6) grep -c '^1:.from all fwmark 0x0/0x20000 lookup main$' "$test_state/rules6" || true ;;
+  esac
+}
 run_wgksu start wg0 >/dev/null
 
 grep -q 'ip -4 addr add 10.0.0.2/32 dev wg0' "$ip_log" || fail "missing IPv4 address add"
@@ -341,9 +348,10 @@ grep -q 'ip link set wg0 mtu 1380' "$ip_log" || fail "missing MTU setting"
 grep -q '^2001:db8::1/128 via fe80::1 dev wlan0' "$test_state/routes6.main" || fail "IPv6 endpoint /128 was not pinned in main table"
 grep -q '^0.0.0.0/0 dev wg0' "$test_state/routes4.main" || fail "missing IPv4 default route on wg0"
 grep -q '^::/0 dev wg0 metric 50' "$test_state/routes6.main" || fail "missing IPv6 default route with metric 50 on wg0"
-[ "$(wc -l < "$test_state/rules4")" -eq 1 ] || fail "expected exactly 1 IPv4 pref 1 rule"
-[ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "expected exactly 1 IPv6 pref 1 rule"
-grep -Fxq 'DNS_SERVERS=1.1.1.1,2606:4700:4700::1111' "$test_data/dns.active" || fail "missing dual-stack tunnel DNS"
+[ "$(policy_rules 4)" -eq 1 ] || fail "expected exactly 1 IPv4 pref 1 rule"
+[ "$(policy_rules 6)" -eq 1 ] || fail "expected exactly 1 IPv6 pref 1 rule"
+grep -Fxq 'DNS_SERVERS=1.1.1.1,2606:4700:4700::1111' "$test_data/run/dns-active" || fail "missing dual-stack tunnel DNS"
+grep -q '^1:.from all to 2606:4700:4700::1111 lookup main$' "$test_state/rules6" || fail "Android's marked resolver sockets skip the tunnel DNS"
 
 echo "1a. Both soft-reboot paths recover a live link after netd flushes routes and policy"
 # The second flush models netd resetting the same tables after boot startup.
@@ -359,7 +367,7 @@ for action in start repair-routes; do
   grep -Fxq '::/0 dev wg0 metric 50' "$test_state/routes6.main" || fail "$action lost the IPv6 default"
   grep -Fq '2001:db8::1/128 via fe80::1 dev wlan0' "$test_state/routes6.main" || fail "$action lost the endpoint"
   for family in 4 6; do
-    [ "$(wc -l < "$test_state/rules$family")" -eq 1 ] || fail "$action lost IPv$family policy"
+    [ "$(policy_rules "$family")" -eq 1 ] || fail "$action lost IPv$family policy"
   done
   awk '
     / addr replace / { addr=NR }
@@ -418,8 +426,8 @@ EOF
 
 run_wgksu start wg1 >/dev/null
 [ "$(grep -c 'ip link set wg1 mtu 1000' "$ip_log")" -ge 1 ] || fail "IPv4-only tunnel MTU below 1280 was incorrectly clamped"
-[ "$(wc -l < "$test_state/rules4")" -eq 1 ] || fail "duplicate IPv4 pref 1 rule added on second interface"
-[ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "duplicate IPv6 pref 1 rule added on second interface"
+[ "$(policy_rules 4)" -eq 1 ] || fail "duplicate IPv4 pref 1 rule added on second interface"
+[ "$(policy_rules 6)" -eq 1 ] || fail "duplicate IPv6 pref 1 rule added on second interface"
 grep -q '^198.51.100.10/32 via 192.168.1.1 dev wlan0' "$test_state/routes4.main" || fail "IPv4 endpoint /32 was not pinned in main table"
 grep -q '^10.10.0.0/24 dev wg1 proto kernel scope link src 10.10.0.2' "$test_state/routes4.main" || fail "connected kernel subnet route was clobbered"
 
@@ -442,23 +450,23 @@ grep -Fxq '10.101.0.0/24 dev wg0' "$test_state/routes4.main" || fail "skipped ne
 grep -Fxq 'fd10::/64 dev wg0 metric 50' "$test_state/routes6.main" || fail "skipped next peer"
 grep -Fxq '10.20.0.0/24 dev wg1' "$test_state/routes4.main" || fail "skipped next interface"
 grep -Fq '10.10.0.0/24 dev wg1 proto kernel' "$test_state/routes4.main" || fail "repair clobbered connected route"
-: > "$test_data/manual_pause.wg0"
+: > "$test_data/run/manual_pause.wg0"
 rc=0
 run_wgksu start wg0 >/dev/null 2>"$test_tmp/repair-failed" || rc=$?
 [ "$rc" = 3 ] || fail "expected incomplete repair status 3, got $rc"
 grep -Fq 'tunnel is still running, but some routes could not be restored' "$test_tmp/repair-failed" ||
   fail "missing live-tunnel diagnostic"
-[ ! -f "$test_data/manual_pause.wg0" ] || fail "accepted start did not clear manual pause"
+[ ! -f "$test_data/run/manual_pause.wg0" ] || fail "accepted start did not clear manual pause"
 echo "A simultaneous route and DNS repair failure returns ordinary failure"
-: > "$test_data/manual_pause.wg0"
+: > "$test_data/run/manual_pause.wg0"
 printf '%s\n' 'ipt4 -t filter -I OUTPUT 1 -j WGKSU_DNS_BLOCK' > "$test_state/reject-ipt"
 : > "$test_state/ipt4.filter"
 rc=0
 run_wgksu start wg0 >/dev/null 2>"$test_tmp/dns-and-route-failed" || rc=$?
 [ "$rc" = 1 ] || fail "route plus DNS failure was misreported as code $rc"
 [ -f "$test_state/ifaces/wg0.up" ] || fail "DNS failure stopped the tunnel"
-[ -f "$test_data/manual_pause.wg0" ] || fail "failed DNS repair cleared manual pause"
-rm "$test_state/reject-ipt" "$test_data/manual_pause.wg0"
+[ -f "$test_data/run/manual_pause.wg0" ] || fail "failed DNS repair cleared manual pause"
+rm "$test_state/reject-ipt" "$test_data/run/manual_pause.wg0"
 if run_wgksu repair-routes wg0 >/dev/null; then fail "second repair swallowed conflict"; fi
 for iface in wg0 wg1; do
   [ -f "$test_state/ifaces/$iface.up" ] || fail "conflict stopped $iface"
@@ -478,8 +486,8 @@ if run_wgksu repair-routes wg0 >/dev/null; then fail "ignored recurring conflict
 sed -i '/^10\.100\.0\.0\/24 dev other1/d' "$test_state/routes4.main"
 
 run_wgksu stop wg1 >/dev/null
-[ "$(wc -l < "$test_state/rules4")" -eq 1 ] || fail "stopping wg1 dropped IPv4 rule while wg0 is still running"
-[ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "stopping wg1 dropped IPv6 rule while wg0 is still running"
+[ "$(policy_rules 4)" -eq 1 ] || fail "stopping wg1 dropped IPv4 rule while wg0 is still running"
+[ "$(policy_rules 6)" -eq 1 ] || fail "stopping wg1 dropped IPv6 rule while wg0 is still running"
 if grep -q '^198.51.100.10/32' "$test_state/routes4.main"; then
   fail "stopping wg1 left stale IPv4 endpoint route"
 fi
@@ -506,7 +514,7 @@ echo "3. repair-routes restores dropped IPv6 policy rule and repairs endpoint ro
 : > "$test_state/rules6"
 printf '::/0 dev rmnet_data0 table rmnet_data0 proto ra metric 1024\n' > "$test_state/underlay6"
 run_wgksu repair-routes wg0 >/dev/null
-[ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "repair-routes did not restore missing IPv6 policy rule"
+[ "$(policy_rules 6)" -eq 1 ] || fail "repair-routes did not restore missing IPv6 policy rule"
 grep -q '^2001:db8::1/128 dev rmnet_data0' "$test_state/routes6.main" || fail "repair-routes did not update IPv6 endpoint route to rmnet_data0"
 
 echo "3a. Partial endpoint repair tracks both the old and newly pinned hosts for stop"
@@ -614,7 +622,7 @@ EOF
 
 run_wgksu start wg6 >/dev/null
 [ "$(wc -l < "$test_state/rules4")" -eq 0 ] || fail "IPv6-only interface unexpectedly added IPv4 rule"
-[ "$(wc -l < "$test_state/rules6")" -eq 1 ] || fail "IPv6-only interface did not add IPv6 rule"
+[ "$(policy_rules 6)" -eq 1 ] || fail "IPv6-only interface did not add IPv6 rule"
 [ "$(cat "$description_file")" = "✅ Running | wg6: 2001:db8:cafe::2" ] || fail "KSU description did not fall back to IPv6 address: $(cat "$description_file")"
 
 run_wgksu stop wg6 >/dev/null
@@ -640,7 +648,7 @@ assert_setup_failure() {
   fi
   grep -Fq "$2" "$test_data/error.log" || fail "log didn't identify stage $2"
   [ ! -e "$test_state/ifaces/wg0.exists" ] || fail "left an incomplete interface after $1"
-  if [ -e "$test_data/mtu.wg0" ] || [ -e "$test_data/dns.wg0" ]; then fail "left per-interface settings"; fi
+  if [ -e "$test_data/run/mtu.wg0" ] || [ -e "$test_data/run/dns.wg0" ]; then fail "left per-interface settings"; fi
   [ ! -e "$test_data/endpoint-routes.wg0" ] || fail "left endpoint route ownership"
   if grep -Eq '^198\.51\.100\.10/32| dev wg0( |$)' "$test_state/routes4.main" "$test_state/routes6.main"; then
     fail "left endpoint/tunnel routes after $1"
@@ -652,7 +660,7 @@ assert_setup_failure "-6 addr add fd00:1234::2/128 dev wg0" "startup failed at I
 assert_setup_failure "link set wg0 up" "startup failed at link up"
 assert_setup_failure "-4 route add 0.0.0.0/0 dev wg0" "failed to install AllowedIPs route 0.0.0.0/0"
 assert_setup_failure "-6 route add ::/0 dev wg0" "failed to install AllowedIPs route ::/0"
-assert_setup_failure "-6 rule add from all lookup main" "startup failed at policy routing"
+assert_setup_failure "-6 rule add from all fwmark 0x0/0x20000 lookup main" "startup failed at policy routing"
 
 rm -f "$test_state/reject-ip-prefix"
 run_wgksu start wg0 >/dev/null || fail "could not retry after transient setup failure"

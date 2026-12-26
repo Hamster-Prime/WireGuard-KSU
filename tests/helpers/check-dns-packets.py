@@ -16,8 +16,11 @@ def run(family, table, chain, packet):
         opt = dict(zip(words[::2], words[1::2]))
         if "-i" in opt and opt["-i"] != packet.get("iif"):
             continue
-        if "-o" in opt and opt["-o"] != packet["oif"]:
-            continue
+        if "-o" in opt:
+            name = opt["-o"]
+            # iptables: a trailing + matches every interface with that prefix.
+            if not (packet["oif"].startswith(name[:-1]) if name.endswith("+") else packet["oif"] == name):
+                continue
         if "-s" in opt and ipaddress.ip_address(packet["src"]) not in ipaddress.ip_network(opt["-s"], strict=False):
             continue
         if "-d" in opt and ipaddress.ip_address(packet["dest"]) not in ipaddress.ip_network(opt["-d"], strict=False):
@@ -111,7 +114,20 @@ for family, configured, second, foreign, local in (
                 result = run(family, "filter", "OUTPUT", p)
                 expected = "RETURN" if p["dest"] in (configured, second) and p["oif"] == "wg0" else "REJECT"
                 assert result == expected, (mode, family, p, result, expected)
-        for port in (853, 5353, 5355):
-            p = dict(dest=foreign, port=port, proto=proto, oif="wlan0")
-            assert run(family, "filter", "OUTPUT", p) == "REJECT"
+        multicast = "224.0.0.251" if family == 4 else "ff02::fb"
+        for port, dest, oif, expected in (
+            (853, foreign, "wlan0", "REJECT"),
+            (853, configured, "wg0", "REJECT"),
+            # Name discovery on the LAN is not DNS to a resolver.
+            (5353, foreign, "wlan0", "RETURN"),
+            (5355, foreign, "wlan0", "RETURN"),
+            (53, multicast, "wlan0", "RETURN"),
+            # Local DNS proxies and other VPN apps keep working.
+            (53, local, "lo", "RETURN"),
+            (53, foreign, "tun0", "RETURN"),
+            (853, foreign, "tun0", "RETURN"),
+        ):
+            p = dict(dest=dest, port=port, proto=proto, oif=oif)
+            result = run(family, "filter", "OUTPUT", p)
+            assert result == expected, (mode, family, p, result, expected)
 print(f"DNS packet matrix ({mode}) passed")

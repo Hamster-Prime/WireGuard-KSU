@@ -26,7 +26,7 @@ log_file="$wg_data/error.log"
 reresolve_log="$wg_data/reresolve.log"
 WG=mock_wg
 export wg_data log_file reresolve_log WG
-mkdir "$wg_data"
+mkdir "$wg_data" "$wg_data/run"
 cat > "$wg_data/wg0.conf" <<'CFG'
 [Interface]
 PrivateKey = dummy
@@ -77,12 +77,12 @@ mode=reject
 rm "$work/updated"
 : > "$work/events"
 printf '4 192.0.2.1\n' > "$wg_data/endpoint-routes.wg0"
-reresolve_dns_locked wg0 >/dev/null
+if reresolve_dns_locked wg0 >/dev/null; then fail "hid a rejected endpoint update"; fi
 grep -qx rollback-new "$work/events" || fail "new route left after wg rejected update"
 grep -qx '4 192.0.2.1' "$wg_data/endpoint-routes.wg0" || fail "old journal changed on rejection"
 
 echo "active strict DNS resolves domain endpoints through the physical resolver bypass"
-: > "$wg_data/dns.active"
+: > "$wg_data/run/dns-active"
 rm -f "$work/updated" "$work/underlay-query"
 : > "$work/events"
 mode=success

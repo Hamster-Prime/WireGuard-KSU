@@ -616,6 +616,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .sub-tabs { margin-bottom: 12px; }
 .log-filter { margin-bottom: 12px; }
 .section-actions { margin-top: 14px; }
+.unsaved-note { margin: 0 4px 8px; color: var(--amber); }
 .modal-field { margin-bottom: 14px; }
 .modal-field:last-child { margin-bottom: 0; }
 .chip-actions-row { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -934,6 +935,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   text-align: center;
   padding: 36px 20px;
 }
+.code-block .empty { font-family: var(--sans); }
 .empty-title {
   font-size: 15px;
   font-weight: 600;
@@ -1318,7 +1320,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
           <div class="cell-sub" data-i18n="notifHint">Shows live tunnel status with one-tap start/stop and panel shortcut.</div>
         </div>
         <label class="switch">
-          <input type="checkbox" id="notifToggle" checked aria-labelledby="notifToggleText">
+          <input type="checkbox" id="notifToggle" disabled aria-labelledby="notifToggleText">
           <span class="switch-track"></span>
           <span class="switch-thumb"></span>
         </label>
@@ -1426,6 +1428,20 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   </div>
 </div>
 
+<!-- Discard Unsaved Edits Modal -->
+<div id="discardModal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="discardModalTitle" aria-describedby="discardModalDesc">
+  <div class="modal">
+    <div class="modal-head">
+      <div id="discardModalTitle" class="modal-title" data-i18n="modalDiscardTitle">Discard unsaved changes?</div>
+    </div>
+    <div id="discardModalDesc" class="modal-desc"></div>
+    <div class="btn-grid-2">
+      <button id="modalDiscardCancel" class="btn btn-secondary" type="button" data-i18n="btnKeepEditing">Keep Editing</button>
+      <button id="modalDiscardConfirm" class="btn btn-danger-solid" type="button" data-i18n="btnDiscard">Discard</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -1445,6 +1461,12 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   // Linux interface names are at most IFNAMSIZ-1 (15) bytes. Keep the
   // allow-list shell-safe while accepting the dot used by valid Android names.
   const IFACE_RE = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,14}$/;
+  // Settings are stored next to the configs as <kind>.<iface>, so these names
+  // would make a settings file double as a config, a log or an SSID list.
+  const RESERVED_IFACE_RE = /^(?:conf|log)$|\.(?:conf|ssids)$/;
+  const RERESOLVE_INTERVALS = ['30', '60', '120', '300'];
+  const WIFI_MODES = ['ignore', 'exclude', 'include', 'always_on', 'always_off'];
+  const SIM_MODES = ['ignore', 'on', 'off'];
   const REDACT_STORAGE_KEY = 'wgksu_redact';
   const REVEAL_TTL_MS = 30000;
   const MASK_TOKEN = '••••••••';
@@ -1457,6 +1479,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   const FALLBACK_I18N = {
     appTitle: 'WireGuard', checking: 'Checking', loading: 'Loading...',
+    snapshotFailed: 'Failed to read status: ', snapshotUnavailable: 'Could not load this interface. Its controls stay disabled until its status is read.',
+    btnRetry: 'Retry',
     runningStatus: 'Running', stoppedStatus: 'Stopped', noConfigs: 'No configs',
     btnShowSecrets: 'Show Secrets', btnHideSecrets: 'Hide Secrets',
     redactTitle: 'Sensitive data masking',
@@ -1494,6 +1518,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   let logFilterDebounce = null;
   let inFlight = false;
   let queued = false;
+  // Callers that asked for a refresh while another one was in flight. They are
+  // resolved by the follow-up request, never by the one that was already running.
+  let refreshWaiters = [];
   let lastInteractAt = 0;
   let lastFullSyncAt = 0;
   let lastModalTrigger = null;
@@ -1503,6 +1530,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   // Without this guard a slower request for the previous interface can overwrite
   // the user's newer selection when it completes.
   let snapshotGeneration = 0;
+  // Counts finished settings writes. A snapshot that began before the last one
+  // may still hold the old value, so loadSnapshot reads again.
+  let settingsWrites = 0;
 
   function safeStorageGet(key, fallback) {
     try {
@@ -1536,6 +1566,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     runningIfaces: [],
     currentIface: '',
     snapshot: null,
+    // 'ready' only while state.snapshot describes the selected interface.
+    snapshotStatus: 'loading',
     editing: false,
     editorDrafts: new Map(),
     editSession: null,
@@ -1544,9 +1576,17 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     revealScope: '',
     revealUntil: 0,
     busyAction: '',
+    busyIface: '',
+    // `<iface>|<setting>` -> requested value, while the write is running.
+    pending: new Map(),
+    deleteTarget: '',
+    discardAction: null,
     savedWifi: null,
     savedWifiLoading: false,
     autoDraft: { iface: '', dirty: false, enabled: false, wifiMode: 'ignore', ssids: [], sim1: 'ignore', sim2: 'ignore' },
+    // Unsaved Auto-Tunnel drafts of the interfaces that are not selected.
+    autoDrafts: new Map(),
+    notif: { saving: false, seq: 0 },
     mount: { loaded: false, saving: false, available: false, enabled: false, error: false },
     rates: { iface: '', ts: 0, rx: 0, tx: 0, rxRate: 0, txRate: 0, peers: {} },
     prefs: {
@@ -1625,6 +1665,27 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     return typeof name === 'string' && IFACE_RE.test(name) ? name : '';
   }
 
+  function isReservedIface(name) {
+    return RESERVED_IFACE_RE.test(name);
+  }
+
+  // The selected interface is usable only once its own snapshot has arrived.
+  // Until then state.snapshot may still describe the previous interface.
+  function snapshotPending() {
+    return state.snapshotStatus !== 'ready' || !state.snapshot || state.snapshot.cur !== state.currentIface;
+  }
+
+  function snapshotReady(iface) {
+    return Boolean(iface) && state.currentIface === iface && !snapshotPending();
+  }
+
+  // Target of a per-interface action, or '' when acting now could mix up two
+  // interfaces. Callers must capture the result once and keep using it.
+  function actionIface() {
+    const iface = safeIface(state.currentIface);
+    return snapshotReady(iface) ? iface : '';
+  }
+
   function makeSentinel(content) {
     let tag = 'WGKSU_EOF_' + Math.random().toString(36).slice(2, 10).toUpperCase();
     while (content.includes(tag)) tag += 'X';
@@ -1637,6 +1698,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     el.className = isError ? 'toast error show' : 'toast show';
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+  }
+
+  // Report a result that may arrive after the user moved to another interface.
+  function ifaceToast(iface, msg, isError = false) {
+    toast(state.currentIface === iface ? msg : `${iface}: ${msg}`, isError);
   }
 
   async function copyText(text, options = {}) {
@@ -2777,7 +2843,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     }
     applyStaticTranslations();
     resetCache();
-    if (state.snapshot) renderAll();
+    if (state.snapshot || state.snapshotStatus === 'failed') renderAll();
   }
 
   function applyStaticTranslations() {
@@ -2809,11 +2875,18 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   }
 
   // --- Parsers ---
-  function parseSections(raw) {
+  // A new marker per request: neither an SSID nor a config or log line can
+  // predict it, so untrusted text can never open a section.
+  function makeSectionMarker() {
+    const bytes = window.crypto.getRandomValues(new Uint8Array(12));
+    return `===WGKSU_SEC_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+
+  function parseSections(raw, marker) {
     const out = {};
     let cur = null;
     for (const line of String(raw || '').split('\n')) {
-      const m = line.match(/^===WGKSU_SEC:([A-Z0-9_]+)===$/);
+      const m = line.startsWith(`${marker}:`) ? line.slice(marker.length).match(/^:([A-Z0-9_]+)===$/) : null;
       if (m) {
         cur = m[1];
         out[cur] = [];
@@ -2833,6 +2906,17 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       if (eq > 0) map[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
     }
     return map;
+  }
+
+  // Same rules as read_setting in wgksu: an optional opening quote, then word
+  // characters only. Anything outside the allowed values means the default.
+  function settingValue(kv, key, allowed, fallback) {
+    const value = (String(kv[key] ?? '').replace(/^"/, '').match(/^[A-Za-z0-9_-]*/) || [''])[0];
+    return allowed.includes(value) ? value : fallback;
+  }
+
+  function settingFlag(kv, key, fallback) {
+    return settingValue(kv, key, ['0', '1'], fallback ? '1' : '0') === '1';
   }
 
   function parseWgShow(text) {
@@ -2916,22 +3000,22 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   // --- Fast Lightweight Poll (~10ms: zero dumpsys / iptables / wgksu subshell) ---
   // wg lists interfaces as soon as they are created, before setconf/Address.
   const listRunningCmd = `for i in $("$WG" show interfaces 2>/dev/null); do [ ! -f "$WG_DATA/.starting.$i" ] && ip link show "$i" 2>/dev/null | grep -Eq '<([^>]*,)?UP(,[^>]*)?>' && echo "$i"; done`;
-  function buildFastPollCmd(cur) {
+  function buildFastPollCmd(cur, marker) {
     const safe = safeIface(cur);
     if (!safe) return '';
     return [
       `WG_DATA='${WG_DATA}'`,
       `WG='${WG_CMD}'`,
       `CUR='${safe}'`,
-      `echo '===WGKSU_SEC:RUNNING==='`, listRunningCmd,
-      `echo '===WGKSU_SEC:LINK==='`, `ip link show "$CUR" 2>/dev/null`,
-      `echo '===WGKSU_SEC:WGDUMP==='`, `"$WG" show "$CUR" dump 2>/dev/null`,
+      `echo '${marker}:RUNNING==='`, listRunningCmd,
+      `echo '${marker}:LINK==='`, `ip link show "$CUR" 2>/dev/null`,
+      `echo '${marker}:WGDUMP==='`, `"$WG" show "$CUR" dump 2>/dev/null`,
       // These are cheap state signatures compared with the full snapshot.
       // A manual Auto-Tunnel pause or policy-rule repair changes the controls
       // shown by the overview, so ask for a full refresh when either changes.
-      `echo '===WGKSU_SEC:SETTINGS==='`, `MANUAL_PAUSED=0; [ -f "$WG_DATA/manual_pause.$CUR" ] && MANUAL_PAUSED=1; printf 'MANUAL_PAUSED=%s\\n' "$MANUAL_PAUSED"`,
-      `echo '===WGKSU_SEC:RULE4==='`, `ip -4 rule show 2>/dev/null`,
-      `echo '===WGKSU_SEC:RULE6==='`, `ip -6 rule show 2>/dev/null`
+      `echo '${marker}:SETTINGS==='`, `MANUAL_PAUSED=0; [ -f "$WG_DATA/run/manual_pause.$CUR" ] && MANUAL_PAUSED=1; printf 'MANUAL_PAUSED=%s\\n' "$MANUAL_PAUSED"`,
+      `echo '${marker}:RULE4==='`, `ip -4 rule show 2>/dev/null`,
+      `echo '${marker}:RULE6==='`, `ip -6 rule show 2>/dev/null`
     ].join('\n');
   }
 
@@ -2965,16 +3049,17 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   async function fastPollSnapshot() {
     const requestGeneration = snapshotGeneration;
-    if (inFlight || state.busyAction || !state.snapshot || !state.snapshot.cur) return;
-    const cur = state.snapshot.cur;
-    const cmd = buildFastPollCmd(cur);
+    if (inFlight || state.busyAction || !snapshotReady(state.currentIface)) return;
+    const cur = state.currentIface;
+    const marker = makeSectionMarker();
+    const cmd = buildFastPollCmd(cur, marker);
     if (!cmd) return;
     inFlight = true;
     let needFull = false;
     try {
       const res = await run(cmd, 5000);
-      if (res.errno !== 0 && !res.stdout.includes('===WGKSU_SEC:')) return;
-      const sec = parseSections(res.stdout);
+      if (res.errno !== 0 && !res.stdout.includes(marker)) return;
+      const sec = parseSections(res.stdout, marker);
       const running = (sec.RUNNING || '').split(/\s+/).filter(Boolean);
       if (requestGeneration !== snapshotGeneration || state.snapshot.cur !== cur) return;
       const linkText = sec.LINK || '';
@@ -3010,16 +3095,12 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       renderHeader();
       if (state.tab === 'overview') renderOverview();
     } finally {
-      inFlight = false;
-      if (queued || needFull) {
-        queued = false;
-        refreshSnapshot(false);
-      }
+      finishRequest(needFull);
     }
   }
 
   // --- Single Batched Shell Snapshot ---
-  function buildSnapshotCmd(want) {
+  function buildSnapshotCmd(want, marker) {
     const safe = safeIface(want);
     const readConf = !state.editing;
     return [
@@ -3027,174 +3108,244 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       `WG='${WG_CMD}'`,
       `WGKSU='${WGKSU_CMD}'`,
       `WANT='${safe}'`,
-      `echo '===WGKSU_SEC:IFACES==='`,
+      `echo '${marker}:IFACES==='`,
       `for f in "$WG_DATA"/*.conf; do [ -f "$f" ] || continue; n="\${f##*/}"; printf '%s\\n' "\${n%.conf}"; done`,
-      `echo '===WGKSU_SEC:RUNNING==='`,
+      `echo '${marker}:RUNNING==='`,
       listRunningCmd,
       `CUR=""`,
       `if [ -n "$WANT" ] && [ -f "$WG_DATA/$WANT.conf" ]; then CUR="$WANT"; else for f in "$WG_DATA"/*.conf; do [ -f "$f" ] || continue; n="\${f##*/}"; CUR="\${n%.conf}"; break; done; fi`,
-      `echo '===WGKSU_SEC:CURRENT==='`,
+      `echo '${marker}:CURRENT==='`,
       `printf '%s\\n' "$CUR"`,
       `if [ -n "$CUR" ]; then`,
-      `  echo '===WGKSU_SEC:LINK==='`, `  ip link show "$CUR" 2>/dev/null`,
-      `  echo '===WGKSU_SEC:ADDR4==='`, `  ip -4 addr show "$CUR" 2>/dev/null`,
-      `  echo '===WGKSU_SEC:ADDR6==='`, `  ip -6 addr show "$CUR" 2>/dev/null`,
-      `  echo '===WGKSU_SEC:WGDUMP==='`, `  "$WG" show "$CUR" dump 2>/dev/null`,
-      `  echo '===WGKSU_SEC:ROUTE4==='`, `  ip -4 route show table main dev "$CUR" 2>/dev/null`,
-      `  echo '===WGKSU_SEC:ROUTE6==='`, `  ip -6 route show table main dev "$CUR" 2>/dev/null`,
-      `  echo '===WGKSU_SEC:EP_ROUTES==='`, `  cat "$WG_DATA/endpoint-routes.$CUR" 2>/dev/null`,
-      readConf ? `  echo '===WGKSU_SEC:CONF==='; cat "$WG_DATA/$CUR.conf" 2>/dev/null` : '',
-      `  echo '===WGKSU_SEC:SETTINGS==='`,
-      `  AUTO_START=1; [ -f "$WG_DATA/autostart" ] && . "$WG_DATA/autostart" 2>/dev/null; [ -f "$WG_DATA/autostart.$CUR" ] && . "$WG_DATA/autostart.$CUR" 2>/dev/null`,
-      `  STAY_AWAKE=0; [ -f "$WG_DATA/stayawake" ] && . "$WG_DATA/stayawake" 2>/dev/null; [ -f "$WG_DATA/stayawake.$CUR" ] && . "$WG_DATA/stayawake.$CUR" 2>/dev/null`,
-      `  RERESOLVE_ENABLED=1; RERESOLVE_INTERVAL=120; [ -f "$WG_DATA/reresolve.$CUR" ] && . "$WG_DATA/reresolve.$CUR" 2>/dev/null`,
-      `  AUTOTUNNEL_ENABLED=0; WIFI_MODE=ignore; MOBILE_SIM1=ignore; MOBILE_SIM2=ignore; [ -f "$WG_DATA/autotunnel.$CUR" ] && . "$WG_DATA/autotunnel.$CUR" 2>/dev/null`,
-      `  MANUAL_PAUSED=0; [ -f "$WG_DATA/manual_pause.$CUR" ] && MANUAL_PAUSED=1`,
-      `  printf 'AUTO_START=%s\\nSTAY_AWAKE=%s\\nRERESOLVE_ENABLED=%s\\nRERESOLVE_INTERVAL=%s\\nAUTOTUNNEL_ENABLED=%s\\nWIFI_MODE=%s\\nMOBILE_SIM1=%s\\nMOBILE_SIM2=%s\\nMANUAL_PAUSED=%s\\n' "\${AUTO_START:-1}" "\${STAY_AWAKE:-0}" "\${RERESOLVE_ENABLED:-1}" "\${RERESOLVE_INTERVAL:-120}" "\${AUTOTUNNEL_ENABLED:-0}" "\${WIFI_MODE:-ignore}" "\${MOBILE_SIM1:-ignore}" "\${MOBILE_SIM2:-ignore}" "$MANUAL_PAUSED"`,
-      `  echo '===WGKSU_SEC:AUTO_SSIDS==='`,
-      `  cat "$WG_DATA/autotunnel.$CUR.ssids" 2>/dev/null`,
+      `  echo '${marker}:LINK==='`, `  ip link show "$CUR" 2>/dev/null`,
+      `  echo '${marker}:ADDR4==='`, `  ip -4 addr show "$CUR" 2>/dev/null`,
+      `  echo '${marker}:ADDR6==='`, `  ip -6 addr show "$CUR" 2>/dev/null`,
+      `  echo '${marker}:WGDUMP==='`, `  "$WG" show "$CUR" dump 2>/dev/null`,
+      `  echo '${marker}:ROUTE4==='`, `  ip -4 route show table main dev "$CUR" 2>/dev/null`,
+      `  echo '${marker}:ROUTE6==='`, `  ip -6 route show table main dev "$CUR" 2>/dev/null`,
+      `  echo '${marker}:EP_ROUTES==='`, `  cat "$WG_DATA/endpoint-routes.$CUR" 2>/dev/null; echo`,
+      readConf ? `  echo '${marker}:CONF==='; cat "$WG_DATA/$CUR.conf" 2>/dev/null; echo` : '',
+      `  echo '${marker}:SETTINGS==='`,
+      // Settings are data, never code: print the matching KEY=value lines and
+      // validate them in applySnapshot. The last line of a key wins.
+      `  grep '^AUTO_START=' "$WG_DATA/autostart" 2>/dev/null; grep '^AUTO_START=' "$WG_DATA/autostart.$CUR" 2>/dev/null`,
+      `  if [ -f "$WG_DATA/stayawake.$CUR" ]; then grep '^STAY_AWAKE=' "$WG_DATA/stayawake.$CUR"; else grep '^STAY_AWAKE=' "$WG_DATA/stayawake"; fi 2>/dev/null`,
+      `  grep -E '^RERESOLVE_(ENABLED|INTERVAL)=' "$WG_DATA/reresolve.$CUR" 2>/dev/null`,
+      `  grep -E '^(AUTOTUNNEL_ENABLED|WIFI_MODE|MOBILE_SIM1|MOBILE_SIM2)=' "$WG_DATA/autotunnel.$CUR" 2>/dev/null`,
+      `  grep '^STRICT_DNS=' "$WG_DATA/strictdns.$CUR" 2>/dev/null; grep '^SHARE_TETHER=' "$WG_DATA/sharetether.$CUR" 2>/dev/null`,
+      `  [ -f "$WG_DATA/run/manual_pause.$CUR" ] && echo MANUAL_PAUSED=1`,
+      `  echo '${marker}:AUTO_SSIDS==='`,
+      `  cat "$WG_DATA/autotunnel.$CUR.ssids" 2>/dev/null; echo`,
       `fi`,
-      `echo '===WGKSU_SEC:NETINFO==='`,
+      `echo '${marker}:NETINFO==='`,
       `"$WGKSU" net-info 2>/dev/null`,
-      `echo '===WGKSU_SEC:DNSSTATUS==='`,
+      `echo '${marker}:DNSSTATUS==='`,
       `"$WGKSU" dns-status 2>/dev/null`,
-      `echo '===WGKSU_SEC:RULE4==='`, `ip -4 rule show 2>/dev/null`,
-      `echo '===WGKSU_SEC:RULE6==='`, `ip -6 rule show 2>/dev/null`,
-      `echo '===WGKSU_SEC:LOG==='`, `tail -100 "$WG_DATA/error.log" 2>/dev/null`,
-      `echo '===WGKSU_SEC:RRLOG==='`, `tail -40 "$WG_DATA/reresolve.log" 2>/dev/null`
+      `echo '${marker}:RULE4==='`, `ip -4 rule show 2>/dev/null`,
+      `echo '${marker}:RULE6==='`, `ip -6 rule show 2>/dev/null`,
+      `echo '${marker}:LOG==='`, `tail -100 "$WG_DATA/error.log" 2>/dev/null; echo`,
+      `echo '${marker}:RRLOG==='`, `tail -40 "$WG_DATA/reresolve.log" 2>/dev/null; echo`,
+      // Proves that the output is complete; a cut-off snapshot would otherwise
+      // show defaults that a later save writes back.
+      `echo '${marker}:END==='`
     ].filter(Boolean).join('\n');
   }
 
+  // Resolves to true once a snapshot requested by this call has been applied.
+  // If another request is in flight, this one runs right after it and the
+  // promise waits for that follow-up instead of the unrelated older request.
   async function refreshSnapshot(spin = false) {
+    const btn = document.getElementById('refreshBtn');
+    if (spin && btn) btn.classList.add('spinning');
+    if (inFlight) {
+      queued = true;
+      return new Promise((resolve) => { refreshWaiters.push(resolve); });
+    }
+    inFlight = true;
+    try {
+      if (spin) await nextPaint();
+      return await loadSnapshot();
+    } finally {
+      if (btn && !state.busyAction && !queued) btn.classList.remove('spinning');
+      finishRequest(false);
+    }
+  }
+
+  function finishRequest(needFull) {
+    inFlight = false;
+    if (!queued && !needFull) return;
+    queued = false;
+    const waiters = refreshWaiters;
+    refreshWaiters = [];
+    const settle = (applied) => waiters.forEach((resolve) => resolve(applied));
+    refreshSnapshot(false).then(settle, () => settle(false));
+  }
+
+  function snapshotLoadFailed(message) {
+    const notice = document.getElementById('bridgeNotice');
+    notice.style.display = 'flex';
+    notice.textContent = message;
+    // A failed refresh of the interface already shown keeps its last data. For
+    // a newly selected one there is nothing valid to show, so offer a retry.
+    if (snapshotPending()) {
+      state.snapshotStatus = 'failed';
+      renderActiveTab();
+    }
+    return false;
+  }
+
+  async function loadSnapshot() {
     const requestGeneration = snapshotGeneration;
     const requestedIface = state.currentIface;
-    if (inFlight) { queued = true; return; }
-    inFlight = true;
-    const btn = document.getElementById('refreshBtn');
-    if (spin && btn) {
-      btn.classList.add('spinning');
-      await nextPaint();
+    let marker, res, writesBefore;
+    do {
+      writesBefore = settingsWrites;
+      marker = makeSectionMarker();
+      res = await run(buildSnapshotCmd(requestedIface, marker), 12000);
+      if (requestGeneration !== snapshotGeneration || state.currentIface !== requestedIface) return false;
+    } while (writesBefore !== settingsWrites);
+    if (res.errno === -1 && res.stderr === 'BRIDGE_UNAVAILABLE') return snapshotLoadFailed(t('bridgeUnavailable'));
+    const sec = parseSections(res.stdout, marker);
+    if (!Object.prototype.hasOwnProperty.call(sec, 'END')) {
+      return snapshotLoadFailed(t('snapshotFailed') + safeCommandDetail(res.stderr || res.errno));
+    }
+    return applySnapshot(sec, requestedIface);
+  }
+
+  function applySnapshot(sec, requestedIface) {
+    const ifaces = (sec.IFACES || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    const running = (sec.RUNNING || '').split(/\s+/).filter(Boolean);
+    const cur = sec.CURRENT || '';
+    state.ifaces = ifaces;
+    state.runningIfaces = running;
+    if (state.editing && state.editSession && state.editSession.iface !== cur) {
+      // The edited config disappeared. Its text stays available as a draft; the
+      // output has no CONF section, so read the other interface once more.
+      suspendEdit();
+      selectInterface(cur, { refresh: false });
+      queued = true;
+      return false;
+    }
+    const usable = ifaces.find(safeIface);
+    if (cur && !safeIface(cur) && !requestedIface && usable) {
+      // The first config is only the default: open one that can be controlled.
+      selectInterface(usable, { refresh: false });
+      queued = true;
+      return false;
+    }
+    if ((cur && !safeIface(cur)) || (requestedIface && cur !== requestedIface && ifaces.includes(requestedIface))) {
+      // A config name the shell side cannot address. Never show another
+      // interface's data under it.
+      state.currentIface = requestedIface || cur;
+      return snapshotLoadFailed(t('snapshotFailed') + t('invalidInterfaceName'));
+    }
+    state.currentIface = cur;
+    document.getElementById('bridgeNotice').style.display = 'none';
+
+    const linkText = sec.LINK || '';
+    const isUp = running.includes(cur);
+    const mtuMatch = linkText.match(/\bmtu\s+(\d+)/);
+    const wgDump = parseWgDump(sec.WGDUMP || '');
+    const wgShow = sec.WGSHOW ? parseWgShow(sec.WGSHOW) : { iface: {}, peers: wgDump.peerOrder.map((pk) => ({ publicKey: pk })) };
+    const addr4 = parseAddresses(sec.ADDR4 || '', 4);
+    const addr6 = parseAddresses(sec.ADDR6 || '', 6);
+    const routes4 = parseRouteCidrs(sec.ROUTE4 || '');
+    const routes6 = parseRouteCidrs(sec.ROUTE6 || '');
+    const kv = parseKV(sec.SETTINGS || '');
+    const net = parseKV(sec.NETINFO || '');
+    const dnsSt = parseKV(sec.DNSSTATUS || '');
+    const autoSsids = (sec.AUTO_SSIDS || '').split('\n').map((s) => s.trim()).filter(Boolean);
+
+    const rInfo = computeRates(cur, isUp, wgDump);
+    const { totalRx, totalTx, rxRate, txRate, peerRates } = rInfo;
+    lastFullSyncAt = Date.now();
+
+    const prevConf = state.snapshot && state.snapshot.cur === cur ? state.snapshot.conf : '';
+    // An editor read may omit CONF entirely; never replace a valid model
+    // with '' merely because editing ended while the request was in flight.
+    const hasConfSection = Object.prototype.hasOwnProperty.call(sec, 'CONF');
+    state.snapshot = {
+      cur, isUp,
+      mtu: mtuMatch ? mtuMatch[1] : '',
+      publicKey: wgShow.iface.publickey || wgDump.publicKey || '',
+      listenPort: wgShow.iface.listeningport || (wgDump.listenPort && wgDump.listenPort !== '0' ? wgDump.listenPort : ''),
+      addr4, addr6, wgShow, wgDump,
+      totalRx, totalTx, rxRate, txRate, peerRates,
+      routes4, routes6,
+      rawRoute4: sec.ROUTE4 || '', rawRoute6: sec.ROUTE6 || '',
+      epRoutes: sec.EP_ROUTES || '',
+      rule4Ok: hasPref1MainRule(sec.RULE4 || ''),
+      rule6Ok: hasPref1MainRule(sec.RULE6 || ''),
+      rawRule4: sec.RULE4 || '', rawRule6: sec.RULE6 || '',
+      conf: hasConfSection && !state.editing ? (sec.CONF || '') : prevConf,
+      autoStart: settingFlag(kv, 'AUTO_START', true),
+      stayAwake: settingFlag(kv, 'STAY_AWAKE', false),
+      strictDns: settingFlag(kv, 'STRICT_DNS', false),
+      shareTether: settingFlag(kv, 'SHARE_TETHER', false),
+      reresolveEnabled: settingFlag(kv, 'RERESOLVE_ENABLED', true),
+      reresolveInterval: settingValue(kv, 'RERESOLVE_INTERVAL', RERESOLVE_INTERVALS, '120'),
+      autoEnabled: settingFlag(kv, 'AUTOTUNNEL_ENABLED', false),
+      manualPaused: kv.MANUAL_PAUSED === '1',
+      wifiMode: settingValue(kv, 'WIFI_MODE', WIFI_MODES, 'ignore'),
+      autoSsids,
+      mobileSim1: settingValue(kv, 'MOBILE_SIM1', SIM_MODES, 'ignore'),
+      mobileSim2: settingValue(kv, 'MOBILE_SIM2', SIM_MODES, 'ignore'),
+      net: {
+        transport: net.TRANSPORT || 'none',
+        wifiSsid: net.WIFI_SSID || '',
+        simSlot: net.SIM_SLOT || 'none',
+        sim1Name: net.SIM1_NAME || '',
+        sim2Name: net.SIM2_NAME || ''
+      },
+      dnsStatus: {
+        dns4: dnsSt.DNS4 || '',
+        dns6: dnsSt.DNS6 || '',
+        dns4Iface: dnsSt.DNS4_IFACE || '',
+        dns6Iface: dnsSt.DNS6_IFACE || '',
+        servers: (dnsSt.DNS_SERVERS || '').split(',').filter(Boolean),
+        v4Mode: dnsSt.V4_MODE || 'off',
+        v6Mode: dnsSt.V6_MODE || 'off',
+        dotGuard: dnsSt.DOT_GUARD === '1'
+      },
+      runtimeLog: stripAnsi(sec.LOG || ''),
+      dnsLog: stripAnsi(sec.RRLOG || '')
+    };
+
+    state.snapshotStatus = 'ready';
+
+    // Unsaved rules belong to one interface: park them while another one is
+    // selected and bring them back with that interface.
+    if (state.autoDraft.iface !== cur) {
+      stashAutoDraft();
+      state.autoDraft = state.autoDrafts.get(cur) || autoDraftFromSnapshot(state.snapshot);
+      state.autoDrafts.delete(cur);
+    } else if (!state.autoDraft.dirty) {
+      state.autoDraft = autoDraftFromSnapshot(state.snapshot);
     }
 
-    try {
-      const res = await run(buildSnapshotCmd(state.currentIface), 12000);
-      if (requestGeneration !== snapshotGeneration ||
-          (requestedIface && state.currentIface !== requestedIface)) return;
-      const notice = document.getElementById('bridgeNotice');
-      if (res.errno === -1 && res.stderr === 'BRIDGE_UNAVAILABLE') {
-        notice.style.display = 'flex';
-        notice.textContent = t('bridgeUnavailable');
-        return;
-      }
-      if (res.errno !== 0 && !res.stdout.includes('===WGKSU_SEC:')) {
-        notice.style.display = 'flex';
-        notice.textContent = t('snapshotFailed') + safeCommandDetail(res.stderr || res.errno);
-        return;
-      }
-      notice.style.display = 'none';
+    renderAll();
+    return true;
+  }
 
-      const sec = parseSections(res.stdout);
-      const ifaces = (sec.IFACES || '').split('\n').map((s) => s.trim()).filter(Boolean);
-      const running = (sec.RUNNING || '').split(/\s+/).filter(Boolean);
-      const cur = sec.CURRENT || '';
-      state.ifaces = ifaces;
-      state.runningIfaces = running;
-      // Keep an interface selected by the user while the snapshot was in
-      // flight. The generation guard handles normal clicks; this additional
-      // check protects programmatic selection changes and prevents a slower
-      // response from silently switching the editor to another config.
-      if (!requestedIface || state.currentIface === requestedIface) {
-        state.currentIface = ifaces.includes(requestedIface) ? requestedIface : cur;
-      }
+  function autoDraftFromSnapshot(snap) {
+    return {
+      iface: snap.cur, dirty: false,
+      enabled: snap.autoEnabled,
+      wifiMode: snap.wifiMode,
+      ssids: [...snap.autoSsids],
+      sim1: snap.mobileSim1,
+      sim2: snap.mobileSim2
+    };
+  }
 
-      const linkText = sec.LINK || '';
-      const isUp = running.includes(cur);
-      const mtuMatch = linkText.match(/\bmtu\s+(\d+)/);
-      const wgDump = parseWgDump(sec.WGDUMP || '');
-      const wgShow = sec.WGSHOW ? parseWgShow(sec.WGSHOW) : { iface: {}, peers: wgDump.peerOrder.map((pk) => ({ publicKey: pk })) };
-      const addr4 = parseAddresses(sec.ADDR4 || '', 4);
-      const addr6 = parseAddresses(sec.ADDR6 || '', 6);
-      const routes4 = parseRouteCidrs(sec.ROUTE4 || '');
-      const routes6 = parseRouteCidrs(sec.ROUTE6 || '');
-      const kv = parseKV(sec.SETTINGS || '');
-      const net = parseKV(sec.NETINFO || '');
-      const dnsSt = parseKV(sec.DNSSTATUS || '');
-      const autoSsids = (sec.AUTO_SSIDS || '').split('\n').map((s) => s.trim()).filter(Boolean);
-
-      const rInfo = computeRates(cur, isUp, wgDump);
-      const { totalRx, totalTx, rxRate, txRate, peerRates } = rInfo;
-      lastFullSyncAt = Date.now();
-
-      const prevConf = state.snapshot && state.snapshot.cur === cur ? state.snapshot.conf : '';
-      // An editor read may omit CONF entirely; never replace a valid model
-      // with '' merely because editing ended while the request was in flight.
-      const hasConfSection = Object.prototype.hasOwnProperty.call(sec, 'CONF');
-      state.snapshot = {
-        cur, isUp,
-        mtu: mtuMatch ? mtuMatch[1] : '',
-        publicKey: wgShow.iface.publickey || wgDump.publicKey || '',
-        listenPort: wgShow.iface.listeningport || (wgDump.listenPort && wgDump.listenPort !== '0' ? wgDump.listenPort : ''),
-        addr4, addr6, wgShow, wgDump,
-        totalRx, totalTx, rxRate, txRate, peerRates,
-        routes4, routes6,
-        rawRoute4: sec.ROUTE4 || '', rawRoute6: sec.ROUTE6 || '',
-        epRoutes: sec.EP_ROUTES || '',
-        rule4Ok: hasPref1MainRule(sec.RULE4 || ''),
-        rule6Ok: hasPref1MainRule(sec.RULE6 || ''),
-        rawRule4: sec.RULE4 || '', rawRule6: sec.RULE6 || '',
-        conf: hasConfSection && !state.editing ? (sec.CONF || '') : prevConf,
-        autoStart: kv.AUTO_START !== '0',
-        stayAwake: kv.STAY_AWAKE === '1',
-        reresolveEnabled: kv.RERESOLVE_ENABLED !== '0',
-        reresolveInterval: kv.RERESOLVE_INTERVAL || '120',
-        autoEnabled: kv.AUTOTUNNEL_ENABLED === '1',
-        manualPaused: kv.MANUAL_PAUSED === '1',
-        wifiMode: ['ignore', 'exclude', 'include', 'always_on', 'always_off'].includes(kv.WIFI_MODE) ? kv.WIFI_MODE : 'ignore',
-        autoSsids,
-        mobileSim1: ['ignore', 'on', 'off'].includes(kv.MOBILE_SIM1) ? kv.MOBILE_SIM1 : 'ignore',
-        mobileSim2: ['ignore', 'on', 'off'].includes(kv.MOBILE_SIM2) ? kv.MOBILE_SIM2 : 'ignore',
-        net: {
-          transport: net.TRANSPORT || 'none',
-          wifiSsid: net.WIFI_SSID || '',
-          simSlot: net.SIM_SLOT || 'none',
-          sim1Name: net.SIM1_NAME || '',
-          sim2Name: net.SIM2_NAME || ''
-        },
-        dnsStatus: {
-          dns4: dnsSt.DNS4 || '',
-          dns6: dnsSt.DNS6 || '',
-          dns4Iface: dnsSt.DNS4_IFACE || '',
-          dns6Iface: dnsSt.DNS6_IFACE || '',
-          servers: (dnsSt.DNS_SERVERS || '').split(',').filter(Boolean),
-          v4Mode: dnsSt.V4_MODE || 'off',
-          v6Mode: dnsSt.V6_MODE || 'off',
-          dotGuard: dnsSt.DOT_GUARD === '1'
-        },
-        runtimeLog: stripAnsi(sec.LOG || ''),
-        dnsLog: stripAnsi(sec.RRLOG || '')
-      };
-
-      if (!state.autoDraft.dirty || state.autoDraft.iface !== cur) {
-        state.autoDraft = {
-          iface: cur, dirty: false,
-          enabled: state.snapshot.autoEnabled,
-          wifiMode: state.snapshot.wifiMode,
-          ssids: [...state.snapshot.autoSsids],
-          sim1: state.snapshot.mobileSim1,
-          sim2: state.snapshot.mobileSim2
-        };
-      }
-
-      renderAll();
-    } finally {
-      inFlight = false;
-      if (btn && !state.busyAction) btn.classList.remove('spinning');
-      if (queued) { queued = false; refreshSnapshot(false); }
-    }
+  function stashAutoDraft() {
+    const d = state.autoDraft;
+    if (d.iface && d.dirty) state.autoDrafts.set(d.iface, d);
   }
 
   async function refreshMountStatus() {
     if (state.mount.saving) return;
+    const notifSeq = state.notif.seq;
     const r = await run(`printf '%s\\n%s\\n%s\\n' "$('${WGKSU_CMD}' mount status 2>/dev/null)" "$('${WGKSU_CMD}' mount supported 2>/dev/null)" "$('${WGKSU_CMD}' notification status 2>/dev/null)"`, 8000);
     if (state.mount.saving) return;
     const lines = r.stdout.trim().split('\n');
@@ -3202,7 +3353,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     const s = (lines[1] || '').trim();
     const n = (lines[2] || '').trim();
     const notifEl = document.getElementById('notifToggle');
-    if (notifEl && ['0', '1'].includes(n)) notifEl.checked = n === '1';
+    if (!state.notif.saving && notifSeq === state.notif.seq) {
+      const known = ['0', '1'].includes(n);
+      notifEl.checked = n === '1';
+      notifEl.disabled = !known;
+    }
     if (r.errno !== 0 || !['0', '1'].includes(v) || !['0', '1'].includes(s)) {
       state.mount = { loaded: true, saving: false, available: false, enabled: false, error: true };
     } else {
@@ -3214,14 +3369,12 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   async function loadSavedWifi() {
     if (state.savedWifiLoading) return;
     state.savedWifiLoading = true;
-    state.cache.auto = '';
-    renderAuto();
+    rerenderAuto();
     await nextPaint();
     const r = await run(`'${WGKSU_CMD}' list-wifi 2>/dev/null`, 8000);
     state.savedWifiLoading = false;
     state.savedWifi = r.errno === 0 ? r.stdout.split('\n').map((s) => s.trim()).filter(Boolean) : [];
-    state.cache.auto = '';
-    renderAuto();
+    rerenderAuto();
   }
 
   // --- Render Helpers ---
@@ -3266,7 +3419,22 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     renderActiveTab();
   }
 
+  // Shown instead of per-interface content until the snapshot of the selected
+  // interface arrives, so no control can act on the previous interface's data.
+  function snapshotPlaceholderHtml(bare = false) {
+    const failed = state.snapshotStatus === 'failed';
+    const html = [
+      '<div class="empty">',
+      state.currentIface ? `<div class="empty-title">${esc(state.currentIface)}</div>` : '',
+      `<div class="empty-desc"${failed ? '' : ' style="margin-bottom:0"'}>${esc(failed ? t('snapshotUnavailable') : t('loading'))}</div>`,
+      failed ? `<div class="btn-grid-1" style="max-width:220px;margin:0 auto"><button class="btn btn-primary" type="button" data-retry-snapshot="1">${esc(t('btnRetry'))}</button></div>` : '',
+      '</div>'
+    ].join('');
+    return bare ? html : `<div class="sheet">${html}</div>`;
+  }
+
   function renderHeader() {
+    if (!state.snapshot && !state.ifaces.length) return;
     const st = document.getElementById('headerStatus');
     const n = state.runningIfaces.length;
     let stCls, stHtml;
@@ -3309,16 +3477,22 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     const own4 = !ds.dns4 || !ds.dns4Iface || ds.dns4Iface === snap.cur;
     const own6 = !ds.dns6 || !ds.dns6Iface || ds.dns6Iface === snap.cur;
     const targets = [];
-    if (ds.dns4 && own4) targets.push(ds.dns4);
-    if (ds.dns6 && own6 && !targets.includes(ds.dns6)) targets.push(ds.dns6);
+    const live = ds.v4Mode !== 'off' || ds.v6Mode !== 'off' || ds.dotGuard || snap.strictDns;
+    if (live && ds.dns4 && own4) targets.push(ds.dns4);
+    if (live && ds.dns6 && own6 && !targets.includes(ds.dns6)) targets.push(ds.dns6);
     // Older wgksu versions did not expose per-family addresses; retain their
     // combined list when ownership metadata is unavailable.
-    if (!ds.dns4 && !ds.dns6 && ds.servers?.length) targets.push(...ds.servers);
+    if (live && !ds.dns4 && !ds.dns6 && ds.servers?.length) targets.push(...ds.servers);
     if (!targets.length) {
+      // Only what wgksu reports as live counts. A DNS = line in the config has
+      // no effect while strict DNS is off or was enabled after the last start.
+      const idleKey = !/^[ \t]*DNS[ \t]*=[ \t]*[^\s#]/im.test(snap.conf || '')
+        ? 'notConfigured'
+        : (snap.strictDns ? 'dnsAfterRestart' : 'dnsIgnored');
       const foreign = Boolean((ds.dns4 && !own4) || (ds.dns6 && !own6));
       const owners = [...new Set([(!own4 && ds.dns4Iface), (!own6 && ds.dns6Iface)].filter(Boolean))];
       const ownerText = owners.length ? t('dnsControlledBy', { iface: owners.join(', ') }) : t('dnsNotOwned');
-      return { targets: [], text: foreign ? ownerText : t('notConfigured'), cls: 'neutral', tag: t('proxyOff'), copy: '' };
+      return { targets: [], text: foreign ? ownerText : t(idleKey), cls: 'neutral', tag: t('proxyOff'), copy: '' };
     }
     const healthy = (target, mode, owned) => !target || !owned ? mode === 'block' : (mode === 'nat' || mode === 'direct');
     const ok = healthy(ds.dns4, ds.v4Mode, own4) && healthy(ds.dns6, ds.v6Mode, own6) && ds.dotGuard;
@@ -3338,16 +3512,13 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     return `<span class="mono dns-stack">${dnsInfo.targets.map((ip) => `<span${wrapAttr}>${esc(reveal ? ip : maskIpValue(ip))}</span>`).join('')}</span>`;
   }
 
+  // Why wgksu would refuse a manual start on the current network. always_on has
+  // no reason to report: it never blocks a start.
   function autoBlockReason(snap, reveal = false) {
     if (!snap || !snap.autoEnabled || !snap.net) return '';
     const net = snap.net;
     if (net.transport === 'wifi') {
-      if (snap.wifiMode === 'always_off' && snap.isUp) {
-        return t('autoBlockedWifiAlwaysOff');
-      }
-      if (snap.wifiMode === 'always_on' && !snap.isUp) {
-        return t('autoBlockedWifiAlwaysOn');
-      }
+      if (snap.wifiMode === 'always_off') return t('autoBlockedWifiAlwaysOff');
       if (net.wifiSsid && snap.wifiMode === 'exclude' && snap.autoSsids.includes(net.wifiSsid)) {
         return t('autoBlockedWifiExclude', { ssid: reveal ? net.wifiSsid : MASK_TOKEN });
       }
@@ -3402,8 +3573,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   function renderOverview() {
     const el = document.getElementById('overviewBody');
     const snap = state.snapshot;
-    if (!snap || !snap.cur) {
-      const empty = `<div class="sheet"><div class="empty">
+    if (snapshotPending() || !snap.cur) {
+      const empty = snapshotPending() ? snapshotPlaceholderHtml() : `<div class="sheet"><div class="empty">
         <div class="empty-title">${esc(t('noConfigs'))}</div>
         <div class="empty-desc">${esc(t('noConfigsFound'))}</div>
         <div class="btn-grid-1" style="max-width:220px;margin:0 auto">
@@ -3418,7 +3589,9 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       return;
     }
 
-    const busy = state.busyAction;
+    // One start/stop runs at a time; only its own interface shows the progress.
+    const locked = Boolean(state.busyAction);
+    const busy = state.busyIface === snap.cur ? state.busyAction : '';
     const overviewRevealed = isScopeRevealed('overview');
     const metaParts = [];
     if (snap.isUp && snap.listenPort) metaParts.push(`${t('listenPortLabel')} :${snap.listenPort}`);
@@ -3437,7 +3610,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     const structSig = JSON.stringify({
       cur: snap.cur,
       isUp: snap.isUp,
-      busy,
+      busy, locked,
       meta: metaParts.join(' · '),
       blockReason,
       manualPaused,
@@ -3447,7 +3620,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       r6: snap.routes6,
       rule4Ok: snap.rule4Ok,
       rule6Ok: snap.rule6Ok,
-      dns: snap.dnsStatus,
+      dns: snap.dnsStatus, dnsText: dnsSummary(snap).text,
       pk: snap.publicKey,
       lang: state.prefs.lang,
       reveal: overviewRevealed,
@@ -3463,11 +3636,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
     const actionsHtml = snap.isUp
       ? `<div class="btn-grid-2">
-          <button class="btn btn-secondary" type="button" data-ctrl="restart" ${busy ? 'disabled' : ''}>
+          <button class="btn btn-secondary" type="button" data-ctrl="restart" ${locked ? 'disabled' : ''}>
             ${busy === 'restart' ? '<span class="spinner"></span>' : ''}
             <span>${esc(busy === 'restart' ? t('btnRestarting') : t('btnRestart'))}</span>
           </button>
-          <button class="btn btn-danger" type="button" data-ctrl="stop" ${busy ? 'disabled' : ''}>
+          <button class="btn btn-danger" type="button" data-ctrl="stop" ${locked ? 'disabled' : ''}>
             ${busy === 'stop' ? '<span class="spinner"></span>' : ''}
             <span>${esc(busy === 'stop' ? t('btnStopping') : t('btnStop'))}</span>
           </button>
@@ -3476,17 +3649,17 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         ${manualPaused
           ? (blockReason
               ? `<div class="btn-grid-1">
-                  <button class="btn btn-primary" type="button" data-resume-auto="1" ${busy ? 'disabled' : ''}>${esc(t('btnResumeAuto'))}</button>
+                  <button class="btn btn-primary" type="button" data-resume-auto="1" ${locked ? 'disabled' : ''}>${esc(t('btnResumeAuto'))}</button>
                 </div>`
               : `<div class="btn-grid-2">
-                  <button class="btn btn-primary" type="button" data-ctrl="start" ${busy ? 'disabled' : ''}>
+                  <button class="btn btn-primary" type="button" data-ctrl="start" ${locked ? 'disabled' : ''}>
                     ${busy === 'start' ? '<span class="spinner"></span>' : ''}
                     <span>${esc(busy === 'start' ? t('btnStarting') : t('btnStart'))}</span>
                   </button>
-                  <button class="btn btn-secondary" type="button" data-resume-auto="1" ${busy ? 'disabled' : ''}>${esc(t('btnResumeAutoShort'))}</button>
+                  <button class="btn btn-secondary" type="button" data-resume-auto="1" ${locked ? 'disabled' : ''}>${esc(t('btnResumeAutoShort'))}</button>
                 </div>`)
           : `<div class="btn-grid-1">
-              <button class="btn ${blockReason ? 'btn-secondary' : 'btn-primary'}" type="button" data-ctrl="start" ${busy ? 'disabled' : ''}>
+              <button class="btn ${blockReason ? 'btn-secondary' : 'btn-primary'}" type="button" data-ctrl="start" ${locked ? 'disabled' : ''}>
                 ${busy === 'start' ? '<span class="spinner"></span>' : ''}
                 <span>${esc(busy === 'start' ? t('btnStarting') : t('btnStart'))}</span>
               </button>
@@ -3607,10 +3780,10 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       </div>`;
       body += peers.length
         ? peerSheets
-        : `<div class="sheet"><div class="empty" style="padding:24px"><div class="empty-desc" style="margin:0">${esc(t('noPeersConfigured'))}</div></div></div>`;
+        : `<div class="sheet"><div class="empty" style="padding:24px"><div class="empty-desc" style="margin-bottom:0">${esc(t('noPeersConfigured'))}</div></div></div>`;
     } else {
       body += `<div class="sheet" style="margin-top:12px"><div class="empty" style="padding:26px 20px">
-        <div class="empty-desc" style="margin:0">${esc(t('interfaceNotRunning'))}</div>
+        <div class="empty-desc" style="margin-bottom:0">${esc(t('interfaceNotRunning'))}</div>
       </div></div>`;
     }
 
@@ -3619,11 +3792,16 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     el.innerHTML = body;
   }
 
+  function rerenderAuto() {
+    state.cache.auto = '';
+    if (state.tab === 'auto') renderAuto();
+  }
+
   function renderAuto() {
     const el = document.getElementById('autoBody');
     const snap = state.snapshot;
-    if (!snap || !snap.cur) {
-      const empty = `<div class="sheet"><div class="empty"><div class="empty-desc" style="margin:0">${esc(t('noConfigsFound'))}</div></div></div>`;
+    if (snapshotPending() || !snap.cur) {
+      const empty = snapshotPending() ? snapshotPlaceholderHtml() : `<div class="sheet"><div class="empty"><div class="empty-desc" style="margin-bottom:0">${esc(t('noConfigsFound'))}</div></div></div>`;
       if (empty !== state.cache.auto) { state.cache.auto = empty; el.innerHTML = empty; }
       return;
     }
@@ -3640,9 +3818,30 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     const sim1Title = net.sim1Name ? `${t('sim1Label')} · ${net.sim1Name}` : t('sim1Label');
     const sim2Title = net.sim2Name ? `${t('sim2Label')} · ${net.sim2Name}` : t('sim2Label');
 
+    const pendingValue = (field) => state.pending.get(`${snap.cur}|${field}`);
+    const saving = pendingValue('autoRules') !== undefined;
+    const rrPending = pendingValue('reresolve') !== undefined;
+    const settingSwitch = (id, label, field) => {
+      const pending = pendingValue(field);
+      const on = pending === undefined ? snap[field] : pending;
+      return `<label class="switch">
+            <input type="checkbox" id="${id}" aria-label="${esc(label)}" aria-describedby="${id}Hint" ${on ? 'checked' : ''} ${pending === undefined ? '' : 'disabled'}>
+            <span class="switch-track"></span>
+            <span class="switch-thumb"></span>
+          </label>`;
+    };
+    const settingCell = (id, labelKey, hintKey, field) => `<div class="cell">
+          <div class="cell-left">
+            <div class="cell-label">${esc(t(labelKey))}</div>
+            <div class="cell-sub" id="${id}Hint">${esc(t(hintKey))}</div>
+          </div>
+          ${settingSwitch(id, t(labelKey), field)}
+        </div>`;
+
     const sig = JSON.stringify({
       cur: snap.cur, net, d,
-      as: snap.autoStart, sa: snap.stayAwake,
+      as: snap.autoStart, sa: snap.stayAwake, sd: snap.strictDns, st: snap.shareTether,
+      pend: [...state.pending],
       rr: snap.reresolveEnabled, rri: snap.reresolveInterval,
       sw: state.savedWifi, swl: state.savedWifiLoading,
       lang: state.prefs.lang, reveal: autoRevealed
@@ -3746,35 +3945,19 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       </div>
 
       <div class="section-actions">
-        <div class="btn-grid-1">
-          <button id="saveAutoBtn" class="btn btn-primary" type="button">${esc(t('btnSaveAuto'))}</button>
+        ${d.dirty ? `<div class="cell-sub unsaved-note" role="status">${esc(t('autoUnsavedNote'))}</div>` : ''}
+        <div class="${d.dirty ? 'btn-grid-2' : 'btn-grid-1'}">
+          ${d.dirty ? `<button id="discardAutoBtn" class="btn btn-secondary" type="button" ${saving ? 'disabled' : ''}>${esc(t('btnDiscard'))}</button>` : ''}
+          <button id="saveAutoBtn" class="btn btn-primary" type="button" ${saving ? 'disabled' : ''}>${esc(saving ? t('savingStatus') : t('btnSaveAuto'))}</button>
         </div>
       </div>
 
       <div class="sec-head"><span class="sec-title">${esc(t('ifaceAutoSection'))}</span></div>
       <div class="sheet">
-        <div class="cell">
-          <div class="cell-left">
-            <div class="cell-label">${esc(t('bootAutoStart'))}</div>
-            <div class="cell-sub">${esc(t('bootAutoStartHint'))}</div>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="autoStartToggle" aria-label="${esc(t('bootAutoStart'))}" ${snap.autoStart ? 'checked' : ''}>
-            <span class="switch-track"></span>
-            <span class="switch-thumb"></span>
-          </label>
-        </div>
-        <div class="cell">
-          <div class="cell-left">
-            <div class="cell-label">${esc(t('stayAwake'))}</div>
-            <div class="cell-sub">${esc(t('stayAwakeHint'))}</div>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="stayAwakeToggle" aria-label="${esc(t('stayAwake'))}" ${snap.stayAwake ? 'checked' : ''}>
-            <span class="switch-track"></span>
-            <span class="switch-thumb"></span>
-          </label>
-        </div>
+        ${settingCell('autoStartToggle', 'bootAutoStart', 'bootAutoStartHint', 'autoStart')}
+        ${settingCell('stayAwakeToggle', 'stayAwake', 'stayAwakeHint', 'stayAwake')}
+        ${settingCell('strictDnsToggle', 'strictDns', 'strictDnsHint', 'strictDns')}
+        ${settingCell('shareTetherToggle', 'shareTether', 'shareTetherHint', 'shareTether')}
         <div class="cell stack">
           <div class="stack-row-head">
             <div class="cell-left">
@@ -3782,13 +3965,13 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
               <div class="cell-sub">${esc(t('autoReresolveHint'))}</div>
             </div>
             <label class="switch">
-              <input type="checkbox" id="reresolveToggle" aria-label="${esc(t('autoReresolve'))}" ${snap.reresolveEnabled ? 'checked' : ''}>
+              <input type="checkbox" id="reresolveToggle" aria-label="${esc(t('autoReresolve'))}" ${snap.reresolveEnabled ? 'checked' : ''} ${rrPending ? 'disabled' : ''}>
               <span class="switch-track"></span>
               <span class="switch-thumb"></span>
             </label>
           </div>
           <div class="seg cols-4">
-            ${['30', '60', '120', '300'].map((secVal) => `<button class="seg-btn ${String(snap.reresolveInterval) === secVal ? 'active' : ''}" type="button" data-rr-sec="${secVal}">${secVal}s</button>`).join('')}
+            ${RERESOLVE_INTERVALS.map((secVal) => `<button class="seg-btn ${String(snap.reresolveInterval) === secVal ? 'active' : ''}" type="button" data-rr-sec="${secVal}" ${rrPending ? 'disabled' : ''}>${secVal}s</button>`).join('')}
           </div>
           <div class="btn-grid-1">
             <button id="runReresolveBtn" class="btn btn-secondary btn-sm" type="button">${esc(t('btnRunNow'))}</button>
@@ -3818,7 +4001,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   function renderConfig() {
     const snap = state.snapshot;
-    const has = Boolean(snap && snap.cur && snap.cur === state.currentIface);
+    const has = snapshotReady(state.currentIface);
     const normalize = (v) => String(v || '').replace(/\r\n?/g, '\n');
     const draftEntry = state.currentIface ? state.editorDrafts.get(state.currentIface) : null;
     document.getElementById('configFileTitle').textContent = state.currentIface ? `${state.currentIface}.conf` : t('configTitle');
@@ -3829,8 +4012,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     const hasDraft = Boolean(draftEntry);
     const session = state.editSession;
     const conflict = Boolean(
-      (state.editing && session && snap && normalize(snap.conf) !== normalize(session.baseConf)) ||
-      (!state.editing && draftEntry && snap && normalize(snap.conf) !== normalize(draftEntry.baseConf))
+      (state.editing && session && has && normalize(snap.conf) !== normalize(session.baseConf)) ||
+      (!state.editing && draftEntry && has && normalize(snap.conf) !== normalize(draftEntry.baseConf))
     );
     document.getElementById('editConfigBtn').textContent = hasDraft && !state.editing ? t('btnContinueEdit') : t('btnEdit');
     document.getElementById('editorModeBanner').textContent = conflict && state.editing
@@ -3842,6 +4025,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     );
     document.getElementById('saveConfigBtn').disabled = !editTargetReady || state.savingConfig;
     document.getElementById('saveRestartBtn').disabled = !editTargetReady || state.savingConfig;
+    document.getElementById('cancelEditBtn').disabled = state.savingConfig;
     const configRevealed = isScopeRevealed('config');
     const previewBanner = document.getElementById('configPreviewBanner');
     if (conflict && draftEntry && !state.editing) {
@@ -3871,12 +4055,14 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     }
 
     if (!state.editing) {
-      const sig = `${snap ? snap.cur : ''}|${configRevealed}|${snap ? snap.conf : ''}|${state.prefs.lang}`;
+      const sig = `${snapshotPending() ? `${state.snapshotStatus}:${state.currentIface}` : ''}|${snap ? snap.cur : ''}|${configRevealed}|${snap ? snap.conf : ''}|${state.prefs.lang}`;
       if (sig !== state.cache.config) {
         state.cache.config = sig;
         document.getElementById('configView').innerHTML = has
           ? highlightConfig(snap.conf, configRevealed)
-          : `<span style="color:var(--ink-3)">${esc(t('noConfigsFound'))}</span>`;
+          : (snapshotPending()
+              ? snapshotPlaceholderHtml(true)
+              : `<span style="color:var(--ink-3)">${esc(t('noConfigsFound'))}</span>`);
       }
     }
     syncPrivacyUi();
@@ -3912,9 +4098,15 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     const snap = state.snapshot;
     if (!snap) return;
 
-    if (state.logTab === 'diag') {
+    if (state.logTab === 'diag' && snapshotPending()) {
+      const html = snapshotPlaceholderHtml();
+      if (html !== state.cache.diag) {
+        state.cache.diag = html;
+        document.getElementById('logPanelDiag').innerHTML = html;
+      }
+    } else if (state.logTab === 'diag') {
       const diagRevealed = isScopeRevealed('logs:diag');
-      const diagSig = `${diagRevealed}|${snap.cur}|${snap.rule4Ok}|${snap.rule6Ok}|${snap.rawRoute4}|${snap.rawRoute6}|${snap.epRoutes}|${snap.rawRule4}|${snap.rawRule6}|${JSON.stringify(snap.net)}|${JSON.stringify(snap.dnsStatus)}|${state.prefs.lang}`;
+      const diagSig = `${diagRevealed}|${snap.cur}|${snap.rule4Ok}|${snap.rule6Ok}|${snap.rawRoute4}|${snap.rawRoute6}|${snap.epRoutes}|${snap.rawRule4}|${snap.rawRule6}|${JSON.stringify(snap.net)}|${JSON.stringify(snap.dnsStatus)}|${dnsSummary(snap).text}|${state.prefs.lang}`;
       if (diagSig !== state.cache.diag) {
         state.cache.diag = diagSig;
         const dnsInfo = dnsSummary(snap);
@@ -4014,6 +4206,33 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   }
 
   // --- Actions ---
+  function selectInterface(name, { refresh = true } = {}) {
+    if (state.editing) suspendEdit();
+    state.currentIface = name;
+    snapshotGeneration++;
+    state.snapshotStatus = 'loading';
+    state.rates = { iface: '', ts: 0, rx: 0, tx: 0, rxRate: 0, txRate: 0, peers: {} };
+    resetCache();
+    clearTemporaryReveal(false);
+    renderActiveTab();
+    clearInactiveSensitiveContainers();
+    document.getElementById('configEditor').value = '';
+    renderKeyResult();
+    syncPrivacyUi();
+    return refresh ? refreshSnapshot(true) : null;
+  }
+
+  function retrySnapshot() {
+    state.snapshotStatus = 'loading';
+    renderActiveTab();
+    return refreshSnapshot(true);
+  }
+
+  function failureDetail(r) {
+    if (r.stderr === 'TIMEOUT') return t('commandTimedOut');
+    return safeCommandDetail(r.stderr) || safeCommandDetail(r.stdout) || t('seeRuntimeLog', { code: r.errno });
+  }
+
   function switchTab(name) {
     if (!['overview', 'auto', 'config', 'logs'].includes(name)) return;
     if (state.tab === name) { syncPrivacyUi(); return; }
@@ -4028,7 +4247,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       b.classList.toggle('active', act);
       b.setAttribute('aria-selected', String(act));
     });
-    if (state.snapshot) renderActiveTab();
+    if (state.snapshot || state.snapshotStatus === 'failed') renderActiveTab();
     clearInactiveSensitiveContainers();
     renderKeyResult();
     syncPrivacyUi();
@@ -4085,9 +4304,10 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   }
 
   async function controlInterface(action, clickedBtn) {
-    const iface = safeIface(state.currentIface);
+    const iface = actionIface();
     if (!iface || state.busyAction || !['start', 'stop', 'restart'].includes(action)) return;
     state.busyAction = action;
+    state.busyIface = iface;
     const busyText = action === 'start' ? t('btnStarting') : (action === 'stop' ? t('btnStopping') : t('btnRestarting'));
 
     // Immediate in-place DOM update (no full innerHTML teardown) for <16ms visual response
@@ -4109,62 +4329,87 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       const r = await run(`'${WGKSU_CMD}' ${action} '${iface}'`, 20000);
       const errDetail = (r.stderr || r.stdout || String(r.errno)).trim();
       const safeDetail = safeCommandDetail(errDetail);
-      if (r.stderr === 'TIMEOUT') toast(t('commandTimedOut'), true);
+      if (r.stderr === 'TIMEOUT') ifaceToast(iface, t('commandTimedOut'), true);
       else if (action === 'start' && r.errno === 3) {
         const stderrText = String(r.stderr || '').trim();
-        toast(stderrText ? safeCommandDetail(stderrText) : t('startPartialRestoreFallback'));
+        ifaceToast(iface, stderrText ? safeCommandDetail(stderrText) : t('startPartialRestoreFallback'));
       }
-      else if (r.errno === 2 && safeDetail) toast(safeDetail, true);
-      else if (r.errno !== 0) toast(t('actionFailed') + safeDetail, true);
+      else if (r.errno === 2 && safeDetail) ifaceToast(iface, safeDetail, true);
+      else if (r.errno !== 0) ifaceToast(iface, t('actionFailed') + safeDetail, true);
       else toast(t(action === 'start' ? 'startedToast' : (action === 'stop' ? 'stoppedToast' : 'restartedToast'), { name: iface }));
     } finally {
       state.busyAction = '';
+      state.busyIface = '';
       state.cache.overview = '';
       state.cache.overviewStruct = '';
       await refreshSnapshot(false);
     }
   }
 
-  async function saveAutoTunnel(btn) {
-    const iface = safeIface(state.currentIface);
-    if (!iface) return;
-    await withButtonBusy(btn || document.getElementById('saveAutoBtn'), t('savingStatus'), async () => {
-      const d = state.autoDraft;
-      const cfg = [
-        `AUTOTUNNEL_ENABLED=${d.enabled ? '1' : '0'}`,
-        `WIFI_MODE=${d.wifiMode}`,
-        `MOBILE_SIM1=${d.sim1}`,
-        `MOBILE_SIM2=${d.sim2}`
-      ].join('\n');
-      const ssidsBody = d.ssids.join('\n');
-      const eof1 = makeSentinel(cfg);
-      const eof2 = makeSentinel(ssidsBody);
-      const cfgOut = cfg.length && !cfg.endsWith('\n') ? cfg + '\n' : cfg;
-      const ssidsOut = ssidsBody.length && !ssidsBody.endsWith('\n') ? ssidsBody + '\n' : ssidsBody;
+  async function saveAutoTunnel() {
+    const iface = actionIface();
+    const key = `${iface}|autoRules`;
+    if (!iface || state.autoDraft.iface !== iface || state.pending.has(key)) return;
+    if (isReservedIface(iface)) {
+      ifaceToast(iface, t('reservedInterfaceName', { name: iface }), true);
+      return;
+    }
+    // The draft and its target are captured together, before the first await.
+    const d = { ...state.autoDraft, ssids: [...state.autoDraft.ssids] };
+    if (typeof d.enabled !== 'boolean' || !WIFI_MODES.includes(d.wifiMode) ||
+        !SIM_MODES.includes(d.sim1) || !SIM_MODES.includes(d.sim2) ||
+        d.ssids.some((s) => typeof s !== 'string' || /[\r\n\0]/.test(s))) {
+      toast(t('saveFailed') + t('invalidSettingValue'), true);
+      return;
+    }
+    const contentOf = (x) => JSON.stringify([x.enabled, x.wifiMode, x.sim1, x.sim2, x.ssids]);
+    const cfgOut = `AUTOTUNNEL_ENABLED=${d.enabled ? '1' : '0'}\nWIFI_MODE=${d.wifiMode}\nMOBILE_SIM1=${d.sim1}\nMOBILE_SIM2=${d.sim2}\n`;
+    const ssidsOut = d.ssids.map((s) => `${s}\n`).join('');
+    const eof1 = makeSentinel(cfgOut);
+    const eof2 = makeSentinel(ssidsOut);
+
+    state.pending.set(key, true);
+    rerenderAuto();
+    await nextPaint();
+    try {
       const rw = await run(
-        `umask 077 && cat > '${WG_DATA}/autotunnel.${iface}' <<'${eof1}'\n${cfgOut}${eof1}\ncat > '${WG_DATA}/autotunnel.${iface}.ssids' <<'${eof2}'\n${ssidsOut}${eof2}`
+        `umask 077 && cat > '${WG_DATA}/autotunnel.${iface}' <<'${eof1}' || exit 1\n${cfgOut}${eof1}\ncat > '${WG_DATA}/autotunnel.${iface}.ssids' <<'${eof2}'\n${ssidsOut}${eof2}`
       );
+      settingsWrites++;
       if (rw.errno !== 0) {
-        toast(t('saveFailed') + safeCommandDetail(rw.stderr || rw.errno), true);
+        ifaceToast(iface, t('saveFailed') + failureDetail(rw), true);
         return;
       }
+      // The saved draft may be parked by now, or changed again while saving.
+      const parked = state.autoDrafts.get(iface);
+      if (parked && contentOf(parked) === contentOf(d)) state.autoDrafts.delete(iface);
+      if (state.autoDraft.iface === iface && contentOf(state.autoDraft) === contentOf(d)) state.autoDraft.dirty = false;
 
-      d.dirty = false;
-      await run(`'${WGKSU_CMD}' auto-tunnel-resume '${iface}'`, 18000);
-      toast(t('autoSavedToast'));
+      const rr = await run(`'${WGKSU_CMD}' auto-tunnel-resume '${iface}'`, 18000);
+      if (rr.errno === 0) ifaceToast(iface, t('autoSavedToast'));
+      else ifaceToast(iface, t('autoSavedNotApplied') + failureDetail(rr), true);
       await refreshSnapshot(false);
-    });
+    } finally {
+      state.pending.delete(key);
+      rerenderAuto();
+    }
+  }
+
+  // Every edit of the rules goes through here, so a draft can only change while
+  // the interface it belongs to is selected and loaded.
+  function editAutoDraft(mutate) {
+    const iface = actionIface();
+    if (iface && state.autoDraft.iface === iface && mutate(state.autoDraft) !== false) state.autoDraft.dirty = true;
+    rerenderAuto();
   }
 
   function addSsidToDraft(raw) {
     const s = String(raw || '').trim();
     if (!s) return;
-    if (!state.autoDraft.ssids.includes(s)) {
-      state.autoDraft.ssids.push(s);
-      state.autoDraft.dirty = true;
-      state.cache.auto = '';
-      renderAuto();
-    }
+    editAutoDraft((d) => {
+      if (d.ssids.includes(s)) return false;
+      d.ssids.push(s);
+    });
   }
 
   function validateConfig(content) {
@@ -4187,7 +4432,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   }
 
   function startEdit() {
-    if (state.savingConfig || !state.snapshot || !state.snapshot.cur || state.snapshot.cur !== state.currentIface) return;
+    if (state.savingConfig || !actionIface()) return;
     clearTimeout(editorDebounce);
     editorDebounce = null;
     if (state.revealScope) clearTemporaryReveal(true);
@@ -4249,11 +4494,32 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   function suspendEdit() { leaveEditMode(true); }
   function cancelEdit() { leaveEditMode(false); }
 
+  function requestCancelEdit() {
+    const session = state.editSession;
+    if (!state.editing || !session || state.savingConfig) return;
+    const value = String(document.getElementById('configEditor').value || '').replace(/\r\n?/g, '\n');
+    if (value === session.baseConf) { cancelEdit(); return; }
+    openDiscardModal(t('discardConfigDesc', { name: session.iface }), () => {
+      if (state.editSession === session && !state.savingConfig) cancelEdit();
+    });
+  }
+
+  function requestDiscardAutoDraft() {
+    const iface = actionIface();
+    const draft = state.autoDraft;
+    if (!iface || draft.iface !== iface || !draft.dirty || state.pending.has(`${iface}|autoRules`)) return;
+    openDiscardModal(t('discardAutoDesc', { name: iface }), () => {
+      if (state.autoDraft !== draft || !snapshotReady(iface)) return;
+      state.autoDraft = autoDraftFromSnapshot(state.snapshot);
+      rerenderAuto();
+    });
+  }
+
   async function saveConfig(andRestart) {
     const session = state.editSession;
     const iface = session ? safeIface(session.iface) : '';
     if (!iface || state.savingConfig || !state.editing || state.editSession !== session ||
-        state.currentIface !== iface || !state.snapshot || state.snapshot.cur !== iface) return;
+        !snapshotReady(iface)) return;
     const ed = document.getElementById('configEditor');
     // Read textarea.value synchronously so IME input or a pending debounce is
     // included in the draft bound to this interface's session.
@@ -4270,16 +4536,16 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     const activeBtn = andRestart ? b2 : b1;
     const otherBtn = andRestart ? b1 : b2;
     otherBtn.disabled = true;
+    document.getElementById('cancelEditBtn').disabled = true;
     try {
       await withButtonBusy(activeBtn, andRestart ? t('btnRestarting') : t('savingStatus'), async () => {
         // If navigation invalidated this session before the first write began,
         // abort rather than writing in the background after the user left.
-        if (state.editSession !== session || state.currentIface !== iface ||
-            !state.snapshot || state.snapshot.cur !== iface) return;
+        if (state.editSession !== session || !snapshotReady(iface)) return;
         const r = await writeFileSafe(`${WG_DATA}/${iface}.conf`, content);
         if (r.errno !== 0) {
           state.editorDrafts.set(iface, { value: content, baseConf: session.baseConf });
-          toast(t('saveFailed') + safeCommandDetail(r.stderr || r.errno), true);
+          ifaceToast(iface, t('saveFailed') + safeCommandDetail(r.stderr || r.errno), true);
           return;
         }
         let normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -4293,12 +4559,12 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         if (andRestart) {
           const rr = await run(`'${WGKSU_CMD}' restart '${iface}'`, 20000);
           const rrDetail = safeCommandDetail(rr.stderr || rr.stdout || String(rr.errno));
-          if (rr.errno === 2 && rrDetail) toast(rrDetail, true);
-          else if (rr.errno !== 0) toast(t('actionFailed') + rrDetail, true);
+          if (rr.errno === 2 && rrDetail) ifaceToast(iface, rrDetail, true);
+          else if (rr.errno !== 0) ifaceToast(iface, t('actionFailed') + rrDetail, true);
           else toast(t('configSavedRestarted', { name: iface }));
           await new Promise((res) => setTimeout(res, 200));
         } else {
-          toast(t('configSaved'));
+          ifaceToast(iface, t('configSaved'));
         }
         await refreshSnapshot(false);
       });
@@ -4306,6 +4572,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       state.savingConfig = false;
       ed.readOnly = false;
       otherBtn.disabled = false;
+      document.getElementById('cancelEditBtn').disabled = false;
       if (state.tab === 'config') renderConfig();
     }
   }
@@ -4349,6 +4616,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   function closeModals() {
     document.querySelectorAll('.backdrop.open').forEach((m) => m.classList.remove('open'));
     document.body.classList.remove('modal-open');
+    state.deleteTarget = '';
+    state.discardAction = null;
     clearTemporaryReveal(true);
     if (lastModalTrigger && lastModalTrigger.isConnected) {
       lastModalTrigger.focus();
@@ -4356,6 +4625,22 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       document.getElementById('openSettingsBtn').focus();
     }
     lastModalTrigger = null;
+  }
+
+  function isModalOpen(id) {
+    return document.getElementById(id).classList.contains('open');
+  }
+
+  function openDiscardModal(desc, apply) {
+    document.getElementById('discardModalDesc').textContent = desc;
+    openModal('discardModal');
+    state.discardAction = apply;
+  }
+
+  function confirmDiscard() {
+    const apply = state.discardAction;
+    closeModals();
+    if (apply) apply();
   }
 
   function openNewModal() {
@@ -4370,6 +4655,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
   async function confirmCreate() {
     const name = document.getElementById('newIfaceName').value.trim();
     if (!IFACE_RE.test(name)) { toast(t('invalidInterfaceName'), true); return; }
+    if (isReservedIface(name)) { toast(t('reservedInterfaceName', { name }), true); return; }
     if (state.ifaces.includes(name)) { toast(t('ifaceAlreadyExists', { name }), true); return; }
     const tpl = (document.querySelector('input[name="newIfaceTpl"]:checked') || {}).value || 'dual';
     await withButtonBusy(document.getElementById('modalNewCreate'), t('btnCreating'), async () => {
@@ -4381,22 +4667,47 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         : `[Interface]\nPrivateKey = ${lines[0]}\nAddress = 10.0.0.2/24\n# DNS = 1.1.1.1\n# MTU = 1420\n\n[Peer]\nPublicKey = REPLACE_WITH_SERVER_PUBLIC_KEY\nEndpoint = REPLACE_WITH_SERVER_IP:51820\nAllowedIPs = 10.0.0.0/24\nPersistentKeepalive = 25\n`;
       const w = await writeFileSafe(`${WG_DATA}/${name}.conf`, conf);
       if (w.errno !== 0) { toast(t('createConfigFailed') + safeCommandDetail(w.stderr), true); return; }
-      closeModals();
-      if (state.editing) suspendEdit();
-      state.currentIface = name;
-      snapshotGeneration++;
+      if (isModalOpen('newIfaceModal')) closeModals();
+      // Drafts of a removed interface with the same name do not belong here.
+      state.editorDrafts.delete(name);
+      state.autoDrafts.delete(name);
       state.lastGenKeys = { priv: lines[0], pub: lines[1] };
-      renderKeyResult();
-      await refreshSnapshot(false);
+      const loaded = await selectInterface(name);
+      // The user may have moved on while the snapshot was loading.
+      if (state.currentIface !== name) return;
       switchTab('config');
+      if (!loaded || !snapshotReady(name) || !state.snapshot.conf) {
+        toast(t('newConfigNotLoaded', { name }), true);
+        return;
+      }
       startEdit();
       toast(t('newConfigToast', { name }));
     });
   }
 
-  async function confirmDelete() {
-    const iface = safeIface(state.currentIface);
+  function openDeleteModal() {
+    const iface = actionIface();
     if (!iface) return;
+    document.getElementById('deleteModalDesc').textContent = t('deleteConfirm', { name: iface });
+    openModal('deleteIfaceModal');
+    state.deleteTarget = iface;
+  }
+
+  // Files owned by one interface. For a reserved name kept from an older
+  // version, `<kind>.<name>` can be another tunnel's config or SSID list, so
+  // its settings files are left alone.
+  function ifaceFiles(iface) {
+    const settings = isReservedIface(iface) ? [] : [
+      ...['autostart', 'stayawake', 'reresolve', 'autotunnel', 'strictdns', 'sharetether'].map((kind) => `${kind}.${iface}`),
+      `autotunnel.${iface}.ssids`
+    ];
+    const runtime = [...['dns', 'mtu', 'manual_pause'].map((kind) => `run/${kind}.${iface}`), `.reresolve_last.${iface}`];
+    return [`${iface}.conf`, ...settings, ...runtime].map((file) => `'${WG_DATA}/${file}'`);
+  }
+
+  async function confirmDelete() {
+    const iface = state.deleteTarget;
+    if (!snapshotReady(iface)) { closeModals(); return; }
     await withButtonBusy(document.getElementById('modalDelConfirm'), t('btnDeleting'), async () => {
       // Do not remove configuration or state files if stopping the tunnel
       // failed. wgksu stop treats an already-absent interface as success, so
@@ -4404,48 +4715,122 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       // teardown errors and command timeouts.
       const stop = await run(`'${WGKSU_CMD}' stop '${iface}'`, 15000);
       if (stop.errno !== 0) {
-        const detail = (stop.stderr || stop.stdout || String(stop.errno)).trim();
-        toast(t('deleteStopFailed') + safeCommandDetail(detail), true);
+        toast(t('deleteStopFailed') + failureDetail(stop), true);
         return;
       }
-      const r = await run(`rm -f '${WG_DATA}/${iface}.conf' '${WG_DATA}/autostart.${iface}' '${WG_DATA}/stayawake.${iface}' '${WG_DATA}/reresolve.${iface}' '${WG_DATA}/autotunnel.${iface}' '${WG_DATA}/autotunnel.${iface}.ssids' '${WG_DATA}/dns.${iface}' '${WG_DATA}/manual_pause.${iface}'`);
-      closeModals();
-      if (r.errno === 0) {
-        if (state.editing) cancelEdit();
-        state.editorDrafts.delete(iface);
-        toast(t('deletedToast', { name: iface }));
-        state.currentIface = '';
-        snapshotGeneration++;
-        resetCache();
+      const r = await run(`rm -f ${ifaceFiles(iface).join(' ')}`);
+      if (isModalOpen('deleteIfaceModal')) closeModals();
+      if (r.errno !== 0) {
+        ifaceToast(iface, t('deleteFailed') + failureDetail(r), true);
         await refreshSnapshot(false);
-      } else {
-        toast(t('deleteFailed') + safeCommandDetail(r.stderr), true);
+        return;
       }
+      if (state.editing && state.editSession && state.editSession.iface === iface) cancelEdit();
+      state.editorDrafts.delete(iface);
+      state.autoDrafts.delete(iface);
+      if (state.autoDraft.iface === iface) state.autoDraft.dirty = false;
+      state.ifaces = state.ifaces.filter((name) => name !== iface);
+      toast(t('deletedToast', { name: iface }));
+      if (state.currentIface === iface) await selectInterface('');
+      else await refreshSnapshot(false);
     });
   }
 
   async function saveReresolve(enabled, interval) {
-    const iface = safeIface(state.currentIface);
-    const generation = snapshotGeneration;
-    if (!iface) return;
-    const safeInterval = String(Math.max(10, parseInt(interval, 10) || 120));
-    const r = await writeFileSafe(`${WG_DATA}/reresolve.${iface}`, `RERESOLVE_ENABLED=${enabled ? '1' : '0'}\nRERESOLVE_INTERVAL=${safeInterval}\n`);
-    if (r.errno === 0) {
-      if (generation === snapshotGeneration && state.snapshot?.cur === iface) {
-        state.snapshot.reresolveEnabled = enabled;
-        state.snapshot.reresolveInterval = safeInterval;
-        state.cache.auto = '';
-        renderAuto();
-      }
-      toast(t('reresolveSettingsSaved'));
-    } else {
-      toast(t('saveFailed') + safeCommandDetail(r.stderr), true);
+    const iface = actionIface();
+    const key = `${iface}|reresolve`;
+    const seconds = String(interval);
+    if (!iface || state.pending.has(key) || typeof enabled !== 'boolean' || !RERESOLVE_INTERVALS.includes(seconds)) {
+      rerenderAuto();
+      return;
     }
+    if (isReservedIface(iface)) {
+      ifaceToast(iface, t('reservedInterfaceName', { name: iface }), true);
+      rerenderAuto();
+      return;
+    }
+    state.pending.set(key, true);
+    const r = await writeFileSafe(`${WG_DATA}/reresolve.${iface}`, `RERESOLVE_ENABLED=${enabled ? '1' : '0'}\nRERESOLVE_INTERVAL=${seconds}\n`);
+    settingsWrites++;
+    state.pending.delete(key);
+    if (r.errno === 0) {
+      if (state.snapshot && state.snapshot.cur === iface) {
+        state.snapshot.reresolveEnabled = enabled;
+        state.snapshot.reresolveInterval = seconds;
+      }
+      ifaceToast(iface, t('reresolveSettingsSaved'));
+    } else {
+      ifaceToast(iface, t('saveFailed') + failureDetail(r), true);
+    }
+    // Also puts the switch back after a failed write.
+    rerenderAuto();
+  }
+
+  // Per-interface switches that are written by a wgksu command.
+  const IFACE_SWITCHES = {
+    autoStartToggle: { field: 'autoStart', command: '', message: (on) => t(on ? 'bootAutoStartEnabled' : 'bootAutoStartDisabled') },
+    stayAwakeToggle: { field: 'stayAwake', command: 'stay-awake ', message: (on) => t(on ? 'stayAwakeEnabled' : 'stayAwakeDisabled') },
+    strictDnsToggle: {
+      field: 'strictDns', command: 'strict-dns ',
+      message: (on, isUp) => t(on ? 'strictDnsEnabled' : 'strictDnsDisabled') + (isUp ? ` ${t('appliesNextStart')}` : '')
+    },
+    shareTetherToggle: { field: 'shareTether', command: 'share-tether ', message: (on) => t(on ? 'shareTetherEnabled' : 'shareTetherDisabled') }
+  };
+
+  async function toggleIfaceSetting(input) {
+    const { field, command, message } = IFACE_SWITCHES[input.id];
+    const iface = actionIface();
+    const key = `${iface}|${field}`;
+    if (!iface || state.pending.has(key)) { rerenderAuto(); return; }
+    const on = input.checked;
+    if (isReservedIface(iface)) {
+      input.checked = !on;
+      ifaceToast(iface, t('reservedInterfaceName', { name: iface }), true);
+      return;
+    }
+    state.pending.set(key, on);
+    input.disabled = true;
+    const r = await run(`'${WGKSU_CMD}' ${command}${on ? 'enable' : 'disable'} '${iface}'`, 30000);
+    settingsWrites++;
+    state.pending.delete(key);
+    const ok = r.errno === 0;
+    const own = Boolean(state.snapshot && state.snapshot.cur === iface);
+    if (ok && own) state.snapshot[field] = on;
+    // The panel may have been rendered again, or show another interface now.
+    const live = snapshotReady(iface) ? document.getElementById(input.id) : null;
+    if (live) {
+      live.checked = ok ? on : !on;
+      live.disabled = false;
+    }
+    if (ok) ifaceToast(iface, message(on, own && state.snapshot.isUp));
+    else {
+      ifaceToast(iface, t('saveFailed') + failureDetail(r), true);
+      await refreshSnapshot(false);
+    }
+  }
+
+  async function toggleNotification(input) {
+    const on = input.checked;
+    state.notif.saving = true;
+    state.notif.seq++;
+    input.disabled = true;
+    await nextPaint();
+    // Enabling installs the companion first, which can take a while.
+    const r = await run(`'${WGKSU_CMD}' notification ${on ? 'enable' : 'disable'}`, 60000);
+    state.notif.saving = false;
+    input.disabled = false;
+    if (r.errno === 0) {
+      toast(t(on ? 'notifEnabledToast' : 'notifDisabledToast'));
+      return;
+    }
+    input.checked = !on;
+    toast(t('saveFailed') + failureDetail(r), true);
+    await refreshMountStatus();
   }
 
   function copyDiag() {
     const s = state.snapshot;
-    if (!s) return;
+    if (snapshotPending()) return;
     const revealed = isScopeRevealed('logs:diag');
     const redact = revealed ? null : createTextRedactor();
     const fmt = (value, fallback = '-') => {
@@ -4471,7 +4856,7 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
   function copyOverviewField(kind, index = 0) {
     const snap = state.snapshot;
-    if (!snap) return;
+    if (snapshotPending()) return;
     if (!isScopeRevealed('overview')) {
       toast(t('revealToCopyToast'));
       return;
@@ -4511,7 +4896,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         if (document.hidden || state.busyAction || inFlight) return;
         if (document.querySelector('.backdrop.open')) return;
         if (Date.now() - lastInteractAt < 1500) return;
-        if (state.tab === 'overview') {
+        if (snapshotPending()) refreshSnapshot(false);
+        else if (state.tab === 'overview') {
           if (Date.now() - lastFullSyncAt >= 30000) refreshSnapshot(false);
           // Keep the lightweight poll active for stopped interfaces too: a
           // manual Auto-Tunnel pause is most likely to change while the
@@ -4537,30 +4923,11 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       const sw = e.target.closest('[data-switch]');
       if (sw) {
         const target = sw.dataset.switch;
-        if (target && target !== state.currentIface) {
-          if (state.editing) suspendEdit();
-          state.currentIface = target;
-          snapshotGeneration++;
-          state.autoDraft.dirty = false;
-          state.rates = { iface: '', ts: 0, rx: 0, tx: 0, rxRate: 0, txRate: 0, peers: {} };
-          resetCache();
-          clearTemporaryReveal(false);
-          if (state.snapshot) renderActiveTab();
-          clearInactiveSensitiveContainers();
-          // Do not show the previous interface's preview under the newly
-          // selected interface tab while its snapshot is still in flight.
-          const configView = document.getElementById('configView');
-          configView.textContent = t('loading');
-          document.getElementById('configEditor').value = '';
-          document.getElementById('configFileTitle').textContent = `${target}.conf`;
-          renderHeader();
-          renderKeyResult();
-          syncPrivacyUi();
-          refreshSnapshot(true);
-        }
+        if (target && target !== state.currentIface) selectInterface(target);
         return;
       }
 
+      if (e.target.closest('[data-retry-snapshot]')) { retrySnapshot(); return; }
       if (e.target.closest('[data-open-new]')) { openNewModal(); return; }
 
       const ctrl = e.target.closest('[data-ctrl]');
@@ -4568,12 +4935,12 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
       const resumeBtn = e.target.closest('[data-resume-auto]');
       if (resumeBtn) {
-        const iface = safeIface(state.currentIface);
+        const iface = actionIface();
         if (!iface) return;
         await withButtonBusy(resumeBtn, t('btnResumingAuto'), async () => {
           const r = await run(`'${WGKSU_CMD}' auto-tunnel-resume '${iface}'`, 18000);
-          if (r.errno === 0) toast(t('autoResumedToast'));
-          else toast(t('actionFailed') + safeCommandDetail(r.stderr || r.errno), true);
+          if (r.errno === 0) ifaceToast(iface, t('autoResumedToast'));
+          else ifaceToast(iface, t('actionFailed') + failureDetail(r), true);
           state.cache.overview = '';
           state.cache.overviewStruct = '';
           await refreshSnapshot(false);
@@ -4589,32 +4956,23 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
       const wm = e.target.closest('[data-wifi-mode]');
       if (wm) {
-        state.autoDraft.wifiMode = wm.dataset.wifiMode;
-        state.autoDraft.dirty = true;
-        state.cache.auto = '';
-        renderAuto();
+        editAutoDraft((d) => { d.wifiMode = wm.dataset.wifiMode; });
         return;
       }
 
       const simBtn = e.target.closest('[data-sim]');
       if (simBtn) {
-        if (simBtn.dataset.sim === '1') state.autoDraft.sim1 = simBtn.dataset.act;
-        else state.autoDraft.sim2 = simBtn.dataset.act;
-        state.autoDraft.dirty = true;
-        state.cache.auto = '';
-        renderAuto();
+        editAutoDraft((d) => { d[simBtn.dataset.sim === '1' ? 'sim1' : 'sim2'] = simBtn.dataset.act; });
         return;
       }
 
       const delSsid = e.target.closest('[data-del-ssid]');
       if (delSsid) {
         const idx = Number(delSsid.dataset.delSsid);
-        if (Number.isInteger(idx) && idx >= 0 && idx < state.autoDraft.ssids.length) {
-          state.autoDraft.ssids.splice(idx, 1);
-          state.autoDraft.dirty = true;
-          state.cache.auto = '';
-          renderAuto();
-        }
+        editAutoDraft((d) => {
+          if (!Number.isInteger(idx) || idx < 0 || idx >= d.ssids.length) return false;
+          d.ssids.splice(idx, 1);
+        });
         return;
       }
 
@@ -4637,21 +4995,23 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
         return;
       }
       if (e.target.closest('#loadSavedWifiBtn')) { loadSavedWifi(); return; }
-      if (e.target.closest('#saveAutoBtn')) { saveAutoTunnel(e.target.closest('#saveAutoBtn')); return; }
+      if (e.target.closest('#saveAutoBtn')) { saveAutoTunnel(); return; }
+      if (e.target.closest('#discardAutoBtn')) { requestDiscardAutoDraft(); return; }
 
       const rrSec = e.target.closest('[data-rr-sec]');
-      if (rrSec && state.snapshot) {
-        saveReresolve(state.snapshot.reresolveEnabled, rrSec.dataset.rrSec);
+      if (rrSec) {
+        if (actionIface()) saveReresolve(state.snapshot.reresolveEnabled, rrSec.dataset.rrSec);
         return;
       }
       const runRrBtn = e.target.closest('#runReresolveBtn');
       if (runRrBtn) {
-        const iface = safeIface(state.currentIface);
+        const iface = actionIface();
         if (!iface) return;
         await withButtonBusy(runRrBtn, t('btnResolving'), async () => {
-          await run(`'${WGKSU_CMD}' reresolve-dns '${iface}'`, 20000);
+          const r = await run(`'${WGKSU_CMD}' reresolve-dns '${iface}'`, 20000);
           await refreshSnapshot(false);
-          toast(t('reresolveComplete'));
+          if (r.errno === 0) ifaceToast(iface, t('reresolveComplete'));
+          else ifaceToast(iface, t('reresolveFailed') + failureDetail(r), true);
         });
         return;
       }
@@ -4661,11 +5021,12 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
       const repairBtn = e.target.closest('[data-repair]');
       if (repairBtn) {
-        const iface = safeIface(state.currentIface);
+        const iface = actionIface();
         if (!iface) return;
         await withButtonBusy(repairBtn, t('btnRepairing'), async () => {
-          await run(`'${WGKSU_CMD}' repair-routes '${iface}'`, 15000);
-          toast(t('diagRepaired'));
+          const r = await run(`'${WGKSU_CMD}' repair-routes '${iface}' force`, 30000);
+          if (r.errno === 0) ifaceToast(iface, t('diagRepaired'));
+          else ifaceToast(iface, t('repairFailed') + failureDetail(r), true);
           await refreshSnapshot(false);
         });
         return;
@@ -4690,48 +5051,16 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
 
     document.addEventListener('change', async (e) => {
       const id = e.target.id;
-      const iface = safeIface(state.currentIface);
       if (id === 'redactionToggle') {
         setPersistentRedaction(e.target.checked);
       } else if (id === 'autoEnableToggle') {
-        state.autoDraft.enabled = e.target.checked;
-        state.autoDraft.dirty = true;
-        state.cache.auto = '';
-        renderAuto();
-      } else if (id === 'autoStartToggle' && iface) {
-        const on = e.target.checked;
-        e.target.disabled = true;
-        const r = await run(`'${WGKSU_CMD}' ${on ? 'enable' : 'disable'} '${iface}'`);
-        e.target.disabled = false;
-        if (r.errno === 0) {
-          if (state.snapshot) state.snapshot.autoStart = on;
-          toast(on ? t('bootAutoStartEnabled') : t('bootAutoStartDisabled'));
-        } else {
-          e.target.checked = !on;
-          toast(t('saveFailed') + safeCommandDetail(r.stderr), true);
-        }
-      } else if (id === 'stayAwakeToggle' && iface) {
-        const on = e.target.checked;
-        e.target.disabled = true;
-        const r = await run(`'${WGKSU_CMD}' stay-awake ${on ? 'enable' : 'disable'} '${iface}'`);
-        e.target.disabled = false;
-        if (r.errno === 0) {
-          if (state.snapshot) state.snapshot.stayAwake = on;
-          toast(on ? t('stayAwakeEnabled') : t('stayAwakeDisabled'));
-        } else {
-          e.target.checked = !on;
-          toast(t('saveFailed') + safeCommandDetail(r.stderr), true);
-        }
-      } else if (id === 'reresolveToggle' && state.snapshot) {
-        saveReresolve(e.target.checked, state.snapshot.reresolveInterval || '120');
+        editAutoDraft((d) => { d.enabled = e.target.checked; });
+      } else if (Object.prototype.hasOwnProperty.call(IFACE_SWITCHES, id)) {
+        await toggleIfaceSetting(e.target);
+      } else if (id === 'reresolveToggle') {
+        if (actionIface()) await saveReresolve(e.target.checked, state.snapshot.reresolveInterval);
       } else if (id === 'notifToggle') {
-        const on = e.target.checked;
-        e.target.disabled = true;
-        await nextPaint();
-        const r = await run(`'${WGKSU_CMD}' notification ${on ? 'enable' : 'disable'}`, 10000);
-        e.target.disabled = false;
-        if (r.errno === 0) toast(on ? t('notifEnabledToast') : t('notifDisabledToast'));
-        else { e.target.checked = !on; toast(t('saveFailed') + safeCommandDetail(r.stderr || r.errno), true); }
+        await toggleNotification(e.target);
       } else if (id === 'commandMountToggle') {
         const on = e.target.checked;
         state.mount.saving = true;
@@ -4791,20 +5120,16 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
       else startTemporaryReveal('config');
     });
     document.getElementById('copyConfigBtn').addEventListener('click', () => {
-      if (state.snapshot && state.snapshot.conf && state.snapshot.cur === state.currentIface) {
+      if (snapshotReady(state.currentIface) && state.snapshot.conf) {
         const revealed = isScopeRevealed('config');
         copyText(revealed ? state.snapshot.conf : redactConfigText(state.snapshot.conf), { masked: !revealed });
       }
     });
     document.getElementById('editConfigBtn').addEventListener('click', startEdit);
-    document.getElementById('deleteConfigBtn').addEventListener('click', () => {
-      if (!state.currentIface) return;
-      document.getElementById('deleteModalDesc').textContent = t('deleteConfirm', { name: state.currentIface });
-      openModal('deleteIfaceModal');
-    });
+    document.getElementById('deleteConfigBtn').addEventListener('click', openDeleteModal);
     document.getElementById('saveConfigBtn').addEventListener('click', () => saveConfig(false));
     document.getElementById('saveRestartBtn').addEventListener('click', () => saveConfig(true));
-    document.getElementById('cancelEditBtn').addEventListener('click', cancelEdit);
+    document.getElementById('cancelEditBtn').addEventListener('click', requestCancelEdit);
     document.getElementById('configEditor').addEventListener('input', () => {
       clearTimeout(editorDebounce);
       editorDebounce = setTimeout(updateValidation, 150);
@@ -4851,6 +5176,8 @@ html.privacy-backgrounded .log-scroll { visibility: hidden; }
     document.getElementById('modalNewCreate').addEventListener('click', confirmCreate);
     document.getElementById('modalDelCancel').addEventListener('click', closeModals);
     document.getElementById('modalDelConfirm').addEventListener('click', confirmDelete);
+    document.getElementById('modalDiscardCancel').addEventListener('click', closeModals);
+    document.getElementById('modalDiscardConfirm').addEventListener('click', confirmDiscard);
 
     document.addEventListener('visibilitychange', () => {
       document.documentElement.classList.toggle('privacy-backgrounded', document.hidden);

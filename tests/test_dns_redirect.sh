@@ -148,6 +148,9 @@ case "$obj" in
       add|del)
         case "$*" in
           'from all lookup main pref 1') row=$(printf '1:\tfrom all lookup main') ;;
+          'from all fwmark 0x0/0x20000 lookup main pref 1') row=$(printf '1:\tfrom all fwmark 0x0/0x20000 lookup main') ;;
+          'from all to '*'/128 lookup main pref 1') row=$(printf '1:\tfrom all to %s lookup main' "${4%/128}") ;;
+          'from all to '*' lookup main pref 1') row=$(printf '1:\tfrom all to %s lookup main' "$4") ;;
           'pref 0 to '*' lookup 97')
             row=$(printf '0:\tfrom all to %s lookup local_network' "$4") ;;
           'pref 0 to '*' lookup '*)
@@ -204,7 +207,6 @@ EOF
 cp "$repo_dir/tests/helpers/mock-resolver.py" "$test_bin/service"
 cp "$repo_dir/tests/helpers/render-resolver.py" "$test_bin/render-resolver"
 cp "$repo_dir/tests/helpers/mock-settings" "$test_bin/settings"
-cp "$repo_dir/tests/helpers/mock-nft" "$test_bin/nft"
 
 chmod 755 "$test_bin/"*
 
@@ -235,6 +237,8 @@ PublicKey = pub0
 Endpoint = 198.51.100.10:51820
 AllowedIPs = 0.0.0.0/0, ::/0
 EOF
+printf 'STRICT_DNS=1\n' > "$test_data/strictdns.wg0"
+printf 'SHARE_TETHER=1\n' > "$test_data/sharetether.wg0"
 
 run_wgksu start wg0 >/dev/null
 
@@ -301,44 +305,33 @@ for f in 4 6; do
   : > "$test_state/ipt$f.filter"
 done
 [ "$(cat "$test_state/rules4")" = "$existing_rule" ] || fail "deleted Android's return policy or left stale IPv4 rules"
-[ ! -s "$test_state/rules6" ] || fail "left IPv6 return route policy"
+[ ! -s "$test_state/rules6" ] || fail "left IPv6 policy rules: $(cat "$test_state/rules6")"
 : > "$test_state/rules4"
 [ ! -s "$test_state/ipt4.nat" ] || fail "leftover IPv4 nat rules after stop: $(cat "$test_state/ipt4.nat")"
 [ ! -s "$test_state/ipt6.nat" ] || fail "leftover IPv6 nat rules after stop: $(cat "$test_state/ipt6.nat")"
 [ ! -s "$test_state/ipt4.filter" ] || fail "leftover IPv4 filter rules after stop"
 [ ! -s "$test_state/ipt6.filter" ] || fail "leftover IPv6 filter rules after stop"
 
-echo "2a. No NAT66: block IPv6 forwards even if Android would permit them; keep IPv4"
+echo "2a. No NAT66: a full tunnel blocks IPv6 forwards even if Android would permit them; a split tunnel leaves them alone"
 # With only a DROP default in the fixture a missing block could appear to pass.
 printf '%s\n' 'FORWARD -j ACCEPT' > "$test_tmp/netd.filter"
 cp "$test_tmp/netd.filter" "$test_state/ipt6.filter"
-: > "$test_state/nft-capable"
-# Old user configuration is preserved, not permission to enable IPv6.
-printf 'fd00:43::/64\n' > "$test_data/tether6.wg0"
-printf 'rndis0 fd00:42::/64\n' > "$test_data/tether6-ra.wg0"
-# Model the previous version's owned nft table and real 32-bit policy id.
-printf 'legacy owned nft table\n' > "$test_state/nft.batch"
-: > "$test_data/tether.nft6"
-printf '6 240e:1::/64 1052\n' > "$test_data/tether.rules"
-printf '0:\tfrom all to 240e:1::/64 lookup 1052\n' > "$test_state/rules6"
 WGKSU_TEST_NO_IP6_NAT=1 run_wgksu start wg0 >/dev/null
 python3 "$repo_dir/tests/helpers/check-dns-packets.py" "$test_state" tether-block6
-grep -Fq 'IPv6 blocked by policy' "$test_data/tether.active" || fail "no explicit IPv4-only status"
+grep -Fq 'IPv6 blocked' "$test_data/tether.active" || fail "no explicit IPv4-only status"
 grep -Fq 'WGKSU_TETHER_FWD -i rndis0 -o wg0 -j ACCEPT' "$test_state/ipt4.filter" || fail "IPv6 block broke IPv4"
 grep -Fq 'WGKSU_TETHER_POST -s 192.168.42.1/24 -o wg0 -j MASQUERADE' "$test_state/ipt4.nat" || fail "lost USB IPv4 NAT"
-if grep -q 'to 240e:1::/64' "$test_state/rules6"; then fail "left a stale journalled IPv6 return rule"; fi
-if [ -e "$test_state/nft.batch" ] || [ -e "$test_data/tether.nft6" ] || [ -e "$test_data/tether.ra.owned" ]; then
-  fail "left legacy NAT66 or installed an RA from an obsolete declaration"
-fi
-# Even without a v6 default route, v6 must not leak via netd. The /128 is a DNS host.
+# The /128 is only the DNS host, not a default route.
 echo '10.10.10.0/24 fd42::1/128' > "$test_state/allowed"
 WGKSU_TEST_NO_IP6_NAT=1 run_wgksu repair-routes wg0 >/dev/null
-python3 "$repo_dir/tests/helpers/check-dns-packets.py" "$test_state" tether-block6
+grep -v WGKSU_DNS "$test_state/ipt6.filter" > "$test_tmp/no-dns.filter"
+cmp -s "$test_tmp/netd.filter" "$test_tmp/no-dns.filter" || fail "split tunnel changed the clients' IPv6: $(cat "$test_state/ipt6.filter")"
+grep -Fq 'IPv6 unchanged' "$test_data/tether.active" || fail "split tunnel reports an IPv6 block"
+if grep -Eq 'WGKSU_TETHER_FWD -i [a-z0-9]+ -j REJECT' "$test_state/ipt4.filter"; then fail "split tunnel cut the clients' own Internet access"; fi
 WGKSU_TEST_NO_IP6_NAT=1 run_wgksu stop wg0 >/dev/null
 cmp -s "$test_tmp/netd.filter" "$test_state/ipt6.filter" || fail "did not restore native Android IPv6 FORWARD"
-[ ! -e "$test_data/tether.active" ] || fail "tether block still marked active after stop"
-[ "$(cat "$test_data/tether6.wg0")" = 'fd00:43::/64' ] || fail "clobbered user declarations"
-rm "$test_data/tether6.wg0" "$test_data/tether6-ra.wg0" "$test_state/nft-capable" "$test_state/allowed"
+[ ! -e "$test_data/tether.active" ] || fail "tethering still marked active after stop"
+rm "$test_state/allowed"
 : > "$test_state/ipt6.filter"
 
 echo "2b. Without DNS=, the local gateway keeps serving DNS while the tunnel carries forwarded traffic"
@@ -349,7 +342,7 @@ for f in 4 6; do
   if grep -Eq -- 'DNAT|--dport 53' "$test_state/ipt$f.nat" "$test_state/ipt$f.filter"; then fail "took over DNS without DNS= configured"; fi
 done
 grep -q '^WGKSU_TETHER_FWD -i rndis0 -o wg0 -j ACCEPT' "$test_state/ipt4.filter" || fail "no DNS-free IPv4 forwarding"
-python3 "$repo_dir/tests/helpers/check-dns-packets.py" "$test_state" tether-block6
+[ ! -s "$test_state/ipt6.filter" ] || fail "split tunnel blocked the clients' IPv6"
 grep -q 'from all to 192.168.42.0/24 lookup local_network' "$test_state/rules4" || fail "gateway DNS replies would enter wg0 instead of USB"
 printf 'Tether state:\n  rndis0 - AvailableState - lastError = 0\n' > "$test_state/dumpsys.tethering"
 run_wgksu repair-routes wg0 >/dev/null
@@ -498,23 +491,10 @@ CHECK
 echo "10. Resolver configuration errors fail startup and never claim DNS protection"
 if WGKSU_TEST_SETCFG_FAIL=1 run_wgksu start wg0 > "$test_tmp/failed" 2>&1; then fail "resolver error was ignored"; fi
 [ ! -f "$test_state/ifaces/wg0.exists" ] || fail "failed DNS start left interface"
-[ ! -f "$test_data/dns.active" ] || fail "failed DNS setup advertised success"
+[ ! -f "$test_data/run/dns-active" ] || fail "failed DNS setup advertised success"
 # A failed restore keeps its backup/guard for retry rather than leaking DNS.
 run_wgksu stop wg0 >/dev/null
 rm -f "$test_state/dumpsys.dnsresolver" "$test_state/dumpsys.connectivity"
-
-echo "11. Connectivity-check URLs overridden by an earlier version are restored once"
-mkdir -p "$test_state/settings"
-printf 'https://connect.rom.miui.com/generate_204\n' > "$test_state/settings/global.captive_portal_https_url"
-printf '1\n' > "$test_state/settings/global.captive_portal_mode"
-printf "ORIG_MODE=''\nORIG_HTTPS=''\nORIG_HTTP=''\nORIG_FB=''\nORIG_OFB=''\n" > "$test_data/captive_portal.backup"
-run_wgksu start wg0 >/dev/null
-[ ! -f "$test_state/settings/global.captive_portal_https_url" ] || fail "legacy custom probe URL was not restored"
-[ ! -f "$test_data/captive_portal.backup" ] || fail "legacy backup should be removed after restore"
-run_wgksu stop wg0 >/dev/null
-if run_wgksu captive-portal status 2>/dev/null | grep -qE '^(default|cn|ignore)$'; then
-  fail "captive-portal command should be gone"
-fi
 
 echo "12. IPv6-only DNS uses IPv6 and blocks all IPv4 DNS"
 sed -i 's/DNS = 10.10.10.1/DNS = fd42::1/' "$test_data/wg0.conf"
@@ -566,14 +546,20 @@ for reject in \
   printf '%s\n' "$reject" > "$test_state/reject-ipt"
   if run_wgksu start wg0 > "$test_tmp/failed" 2>&1; then fail "ignored $reject"; fi
   [ ! -f "$test_state/ifaces/wg0.exists" ] || fail "failed rule left running interface"
-  [ ! -f "$test_data/dns.active" ] || fail "failed rule reported success"
+  [ ! -f "$test_data/run/dns-active" ] || fail "failed rule reported success"
   rm "$test_state/reject-ipt"
   run_wgksu stop wg0 >/dev/null
 done
 
 echo "17. Endpoints and loopback/link-local DNS have no blanket bypass"
 run_wgksu start wg0 >/dev/null
-if grep -Eq -- '(-d (198\.51\.100\.10|127\.|::1|fe80:)|-o lo)' "$test_state/ipt4.nat" "$test_state/ipt6.nat" "$test_state/ipt4.filter" "$test_state/ipt6.filter"; then fail "blanket DNS bypass found"; fi
+for f in 4 6; do
+  if [ "$f" = 4 ]; then multicast=224.0.0.0/4; else multicast=ff00::/8; fi
+  for exempt in '-o lo' '-o tun+' "-d $multicast"; do
+    grep -Fxq -- "WGKSU_DNS_BLOCK $exempt -j RETURN" "$test_state/ipt$f.filter" || fail "IPv$f DNS policy lacks the exemption $exempt"
+  done
+done
+if grep -Eq -- '-d (198\.51\.100\.10|127\.|::1|fe80:)' "$test_state/ipt4.nat" "$test_state/ipt6.nat" "$test_state/ipt4.filter" "$test_state/ipt6.filter"; then fail "blanket endpoint/link-local bypass found"; fi
 run_wgksu stop wg0 >/dev/null
 
 echo "18. DNS route failures and missing address families abort and clean up"
@@ -641,7 +627,7 @@ import json,sys
 r=json.load(open(sys.argv[1]))
 assert r["servers"] == ["192.168.1.1"], r
 CHECK
-[ ! -f "$test_data/dns.active" ] || fail "partial network setup reported healthy"
+[ ! -f "$test_data/run/dns-active" ] || fail "partial network setup reported healthy"
 rm "$test_state/reject-resolver"
 run_wgksu stop wg0 >/dev/null
 
@@ -655,5 +641,98 @@ printf '10.10.10.0/24 fd41::/64\n' > "$test_state/allowed"
 if run_wgksu start wg0 >/dev/null 2>&1; then fail "DNS not covered by any peer was accepted"; fi
 grep -q "must be covered by this tunnel.s peer AllowedIPs" "$test_data/error.log" || fail "no AllowedIPs diagnostic"
 rm "$test_state/allowed"
+
+echo "24. Resolver interface versions 4 to 8 get the short parcel"
+printf '[Interface]\nPrivateKey = priv0\nAddress = 10.10.10.4/32, fd42::2/128\nDNS = 10.10.10.1, corp.example, 10.10.10.2\n\n[Peer]\nPublicKey = pub0\nEndpoint = 198.51.100.10:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n' > "$test_data/wg0.conf"
+cat > "$test_state/dumpsys.connectivity" <<'EOF'
+Active default network: 100
+NetworkAgentInfo{network{100} lp{InterfaceName: wlan0} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN ]}}
+EOF
+cat > "$test_state/dumpsys.dnsresolver" <<'EOF'
+NetId: 100
+  DNS servers:
+    192.168.1.1 <no data>
+  Interface names: [wlan0]
+EOF
+resolver_servers() {
+  python3 -c 'import json,sys; print(",".join(json.load(open(sys.argv[1]))["servers"]))' "$test_state/resolver-applied.100.json"
+}
+: > "$test_data/error.log"
+for version in 4 8 9; do
+  WGKSU_TEST_RESOLVER_VERSION=$version run_wgksu start wg0 >/dev/null || fail "resolver version $version rejected the parcel"
+  [ "$(resolver_servers)" = 10.10.10.1,10.10.10.2 ] || fail "resolver version $version got $(resolver_servers)"
+  WGKSU_TEST_RESOLVER_VERSION=$version run_wgksu stop wg0 >/dev/null
+  [ "$(resolver_servers)" = 192.168.1.1 ] || fail "resolver version $version was not restored"
+done
+
+echo "25. Search domains in DNS = are ignored with a warning"
+grep -q 'search domains in DNS are not supported and were ignored: corp.example' "$test_data/error.log" || fail "no warning about search domains"
+
+echo "26. A resolver that keeps only part of the list fails the start and is restored"
+if WGKSU_TEST_RESOLVER_KEEPS=1 run_wgksu start wg0 >/dev/null 2>&1; then fail "accepted a truncated DNS list"; fi
+[ ! -f "$test_state/ifaces/wg0.exists" ] || fail "truncated DNS list left the interface"
+[ "$(resolver_servers)" = 192.168.1.1 ] || fail "Android still uses the tunnel DNS: $(resolver_servers)"
+[ ! -e "$test_data/underlay_dns.injected" ] || fail "restored resolver kept its journal"
+for f in 4 6; do
+  if grep -q WGKSU_DNS "$test_state/ipt$f.filter" "$test_state/ipt$f.nat"; then fail "failed start left DNS rules"; fi
+done
+
+echo "27. Off by default: DNS = is ignored, even if it could not work"
+rm "$test_data/strictdns.wg0"
+printf 'opportunistic\n' > "$test_state/settings/global.private_dns_mode"
+sed -i 's/^DNS = .*/DNS = 8.8.8.8, corp.example/; s/^AllowedIPs = .*/AllowedIPs = 10.10.10.0\/24/' "$test_data/wg0.conf"
+echo '10.10.10.0/24' > "$test_state/allowed"
+: > "$test_state/service.log"
+run_wgksu start wg0 >/dev/null || fail "an ignored DNS = stopped the tunnel from starting"
+for f in 4 6; do
+  if grep -q WGKSU_DNS "$test_state/ipt$f.filter" "$test_state/ipt$f.nat"; then fail "took over DNS without opt-in"; fi
+done
+if grep -q 'dnsresolver 3 ' "$test_state/service.log"; then fail "changed Android's resolver without opt-in"; fi
+
+echo "28. Changing the setting or the config of a running tunnel waits for the next start"
+printf 'STRICT_DNS=1\n' > "$test_data/strictdns.wg0"
+run_wgksu repair-routes wg0 >/dev/null
+for f in 4 6; do
+  if grep -q WGKSU_DNS "$test_state/ipt$f.filter"; then fail "repair enforced a DNS that was never validated"; fi
+done
+run_wgksu stop wg0 >/dev/null
+if run_wgksu start wg0 >/dev/null 2>&1; then fail "accepted a DNS server outside AllowedIPs"; fi
+for f in 4 6; do
+  if grep -q WGKSU_DNS "$test_state/ipt$f.filter"; then fail "rejected DNS left its filters"; fi
+done
+
+echo "29. Private DNS in automatic mode stays on"
+rm "$test_state/allowed"
+sed -i 's/^DNS = .*/DNS = 10.10.10.1/; s/^AllowedIPs = .*/AllowedIPs = 0.0.0.0\/0, ::\/0/' "$test_data/wg0.conf"
+run_wgksu start wg0 >/dev/null
+[ "$(cat "$test_state/settings/global.private_dns_mode")" = opportunistic ] || fail "changed automatic Private DNS"
+run_wgksu stop wg0 >/dev/null
+
+echo "30. More than four servers and reserved names are refused before anything changes"
+sed -i 's/^DNS = .*/DNS = 10.10.10.1, 10.10.10.2, 10.10.10.3, 10.10.10.5, 10.10.10.6/' "$test_data/wg0.conf"
+: > "$test_state/service.log"
+if run_wgksu start wg0 > "$test_tmp/failed" 2>&1; then fail "accepted five DNS servers"; fi
+grep -q 'at most 4 DNS servers' "$test_tmp/failed" || fail "no explanation for five DNS servers: $(cat "$test_tmp/failed")"
+if grep -q 'dnsresolver 3 ' "$test_state/service.log"; then fail "applied a refused DNS list"; fi
+cp "$test_data/wg0.conf" "$test_data/conf.conf"
+printf 'keep me\n' > "$test_data/mtu.conf"
+if run_wgksu start conf > "$test_tmp/failed" 2>&1; then fail "started a tunnel with a reserved name"; fi
+grep -q 'reserved' "$test_tmp/failed" || fail "no explanation for a reserved name"
+[ "$(cat "$test_data/mtu.conf")" = 'keep me' ] || fail "overwrote another tunnel's config"
+
+echo "31. Only the periodic repair skips Android's resolver"
+rm -f "$test_data/conf.conf" "$test_data/mtu.conf" "$test_state/allowed"
+sed -i 's/^DNS = .*/DNS = 10.10.10.1/' "$test_data/wg0.conf"
+run_wgksu start wg0 >/dev/null
+for depth in periodic 0 1; do
+  # A new network arrives with its own servers.
+  printf '{"servers": ["192.168.9.1"], "domains": []}\n' > "$test_state/resolver-applied.100.json"
+  run_wgksu tunnel-operation system repair wg0 "$depth" >/dev/null || fail "repair $depth failed"
+  case "$depth:$(resolver_servers)" in
+    periodic:192.168.9.1|0:10.10.10.1|1:10.10.10.1) ;;
+    *) fail "repair $depth left $(resolver_servers)" ;;
+  esac
+done
+run_wgksu stop wg0 >/dev/null
 
 echo "all global tunnel DNS redirect tests passed"

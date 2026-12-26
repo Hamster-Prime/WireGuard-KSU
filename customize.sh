@@ -122,36 +122,6 @@ fi
 
 # install binaries
 ui_print "- $install_binaries_installing"
-# Older releases enabled notifications by default and installed this APK.
-# Preserve that choice on upgrade if there is no explicit preference. The
-# package is the strongest signal; the old state/PID/APK also cover users who
-# removed the app after an earlier upgrade. Fresh installs remain opt-in.
-legacy_notif_installed=0
-if command -v pm >/dev/null 2>&1 && pm path --user 0 com.wireguard.ksu.status >/dev/null 2>&1; then
-  legacy_notif_installed=1
-fi
-if [ ! -f "$wg_data/notification" ] && {
-    [ "$legacy_notif_installed" = 1 ] ||
-    [ -f "$wg_data/.notification_state" ] ||
-    [ -f "$wg_data/notifwatch.pid" ] ||
-    [ -f "$wg_data/wgksu-status.apk" ];
-  }; then
-  printf 'NOTIFICATION_ENABLED=1\n' > "$wg_data/notification"
-  chmod 644 "$wg_data/notification" 2>/dev/null || true
-fi
-
-# Android cannot migrate the package name, so cancel and remove the old
-# companion. The boot notification watcher installs the renamed companion.
-if [ "$legacy_notif_installed" = 1 ]; then
-  if command -v am >/dev/null 2>&1; then
-    am broadcast --user 0 -n com.wireguard.ksu.status/.StatusReceiver \
-      -a com.wireguard.ksu.status.CANCEL >/dev/null 2>&1 || true
-  fi
-  pm uninstall com.wireguard.ksu.status >/dev/null 2>&1 || true
-fi
-# Earlier revisions also kept that legacy APK in the data directory. It must
-# never be installed again: it cannot provide the renamed receiver package.
-rm -f "$wg_data/wgksu-status.apk"
 # overlay mount
 mkdir -p "$MODPATH/system/bin"
 cp -f "$MODPATH/wg" "$MODPATH/system/bin/"
@@ -159,17 +129,11 @@ cp -f "$MODPATH/wgksu" "$MODPATH/system/bin/"
 # fallback: also install to data dir (works without overlay/magic mount)
 cp -f "$MODPATH/wg" "$wg_data/wg"
 cp -f "$MODPATH/wgksu" "$wg_data/wgksu"
-if ! cp -f "$MODPATH/wgksu-ra" "$wg_data/wgksu-ra" || ! chmod 755 "$wg_data/wgksu-ra"; then
-  abort "! Cannot install wgksu-ra"
-fi
 if ! cp -f "$MODPATH/wgksu-policy" "$wg_data/wgksu-policy" || ! chmod 755 "$wg_data/wgksu-policy" ||
-    ! cp -f "$MODPATH/scripts/tether6-check.sh" "$wg_data/tether-check.sh"; then
-  abort "! Cannot install IPv6 routing helpers"
+    ! cp -f "$MODPATH/scripts/tether-check.sh" "$wg_data/tether-check.sh"; then
+  abort "! Cannot install tethering helpers"
 fi
 chmod 755 "$wg_data/wg" "$wg_data/wgksu"
-# Never leave an old transport worker serving traffic after an L3 upgrade.
-# Revocation closes its nonpersistent TUN; reconciliation cleans owned rules.
-rm -f "$wg_data/wgksu-proxy" "$wg_data"/.tether6proxy/*.lease "$wg_data/tether-l3-plan.sh"
 # Stop old-generation daemons before the new wgksu performs PackageManager work.
 stop_old_notification_workers() {
   upgrade_proc_starttime() (
@@ -210,7 +174,7 @@ stop_old_notification_workers() {
 
   sown_proc_root=${WGKSU_PROC_ROOT:-/proc}
   sown_stopped=""
-  for sown_pidfile in "$wg_data/notifwatch.pid" "$wg_data/autotunnel.pid"; do
+  for sown_pidfile in "$wg_data/run/notifwatch.pid" "$wg_data/run/autotunnel.pid"; do
     [ -f "$sown_pidfile" ] || continue
     sown_pid=$(cat "$sown_pidfile" 2>/dev/null)
     sown_marker=notif-watch
@@ -241,15 +205,6 @@ stop_old_notification_workers() {
       fi
     fi
   done
-  for sown_entry in "$sown_proc_root"/[0-9]*; do
-    [ -d "$sown_entry" ] || continue
-    sown_pid=${sown_entry##*/}
-    [ "$sown_pid" != "$$" ] || continue
-    sown_start=$(upgrade_proc_starttime "$sown_proc_root" "$sown_pid" 2>/dev/null || true)
-    upgrade_worker_matches "$sown_pid" notif-status-watch "$sown_start" "$sown_proc_root" || continue
-    kill "$sown_pid" 2>/dev/null || true
-    sown_stopped="$sown_stopped $sown_pid:$sown_start"
-  done
   # Unit fixtures use a fake proc tree and mocked kill; only poll real PIDs
   # when operating against the kernel's process table.
   [ "$sown_proc_root" = /proc ] || return 0
@@ -259,8 +214,7 @@ stop_old_notification_workers() {
     sown_wait=0
     while [ "$sown_wait" -lt 20 ] && kill -0 "$sown_pid" 2>/dev/null; do
       if ! upgrade_worker_matches "$sown_pid" notif-watch "$sown_start" "$sown_proc_root" &&
-          ! upgrade_worker_matches "$sown_pid" auto-tunnel-watch "$sown_start" "$sown_proc_root" &&
-          ! upgrade_worker_matches "$sown_pid" notif-status-watch "$sown_start" "$sown_proc_root"; then
+          ! upgrade_worker_matches "$sown_pid" auto-tunnel-watch "$sown_start" "$sown_proc_root"; then
         break
       fi
       sleep 0.1
@@ -269,8 +223,7 @@ stop_old_notification_workers() {
     if kill -0 "$sown_pid" 2>/dev/null &&
         [ "$(upgrade_proc_starttime "$sown_proc_root" "$sown_pid" 2>/dev/null || true)" = "$sown_start" ] &&
         { upgrade_worker_matches "$sown_pid" notif-watch "$sown_start" "$sown_proc_root" ||
-          upgrade_worker_matches "$sown_pid" auto-tunnel-watch "$sown_start" "$sown_proc_root" ||
-          upgrade_worker_matches "$sown_pid" notif-status-watch "$sown_start" "$sown_proc_root"; }; then
+          upgrade_worker_matches "$sown_pid" auto-tunnel-watch "$sown_start" "$sown_proc_root"; }; then
       if kill -KILL "$sown_pid" 2>/dev/null; then
         sown_after_start=$(upgrade_proc_starttime "$sown_proc_root" "$sown_pid" 2>/dev/null || true)
         [ -z "$sown_after_start" ] || [ "$sown_after_start" = "$sown_start" ] || continue
@@ -291,10 +244,8 @@ if [ -f "$MODPATH/companion/wgksu-status.apk" ]; then
     upgrade_workers_safe=0
   fi
 fi
-# An enabled notification setting must be reconciled during module upgrade,
-# even if a previous broken upgrade already removed the legacy package and its
-# migration markers. Use wgksu's installer/permission/broadcast path so the
-# same validation and retry behavior applies as during normal operation.
+# Update an enabled companion together with the module. This uses wgksu's own
+# install, permission and broadcast path, with the same checks and retries.
 if grep -q '^NOTIFICATION_ENABLED=1$' "$wg_data/notification" 2>/dev/null &&
     [ -f "$MODPATH/companion/wgksu-status.apk" ] && command -v pm >/dev/null 2>&1; then
   WGKSU_COMPANION_APK="$MODPATH/companion/wgksu-status.apk" WGKSU_NO_DAEMON=1 \
@@ -310,7 +261,7 @@ if [ -x "$wg_data/wgksu" ] && [ "$upgrade_workers_safe" = 1 ]; then
 fi
 # The optional status companion is deliberately not installed with the module.
 # Fresh installs remain opt-in; the bundled APK is installed on demand.
-rm -f "$MODPATH/wg" "$MODPATH/wgksu" "$MODPATH/wgksu-ra" "$MODPATH/wgksu-policy" "$MODPATH/wg0.conf.example"
+rm -f "$MODPATH/wg" "$MODPATH/wgksu" "$MODPATH/wgksu-policy" "$MODPATH/wg0.conf.example"
 
 # permissions
 ui_print "- $install_permissions_setting"

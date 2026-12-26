@@ -32,12 +32,13 @@ if [ -n "${APKSIGNER_KEYSTORE_BASE64:-}" ]; then
   }
   KEYSTORE="$WORK/wgksu-release.jks"
   printf '%s' "$APKSIGNER_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
-elif [ "${REQUIRE_STABLE_APK_SIGNING:-0}" = 1 ]; then
-  echo "ERROR: release builds require APKSIGNER_KEYSTORE_BASE64 and APKSIGNER_KEYSTORE_PASSWORD" >&2
-  exit 1
-fi
-
-if [ ! -f "$KEYSTORE" ]; then
+elif [ ! -f "$KEYSTORE" ]; then
+  # An APK signed with a temporary key can never be updated in place.
+  if [ "${ALLOW_TEST_APK_SIGNING:-0}" != 1 ]; then
+    echo "ERROR: set APKSIGNER_KEYSTORE_BASE64 (or APKSIGNER_KEYSTORE) and APKSIGNER_KEYSTORE_PASSWORD;" >&2
+    echo "       use ALLOW_TEST_APK_SIGNING=1 only for test builds" >&2
+    exit 1
+  fi
   keytool -genkeypair -v \
     -keystore "$KEYSTORE" \
     -storepass "$STOREPASS" -keypass "$STOREPASS" \
@@ -58,11 +59,11 @@ mkdir -p "$WORK/res_flat" "$WORK/gen" "$WORK/classes" "$WORK/dex"
 
 javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -classpath "$ANDROID_JAR" \
   -d "$WORK/classes" \
-  "$WORK/gen/io/github/pengdingkang/wireguardksu/status/R.java" \
-  "$SCRIPT_DIR/src/io/github/pengdingkang/wireguardksu/status/"*.java
+  "$WORK/gen/io/github/pengdingkang/wgstatus/R.java" \
+  "$SCRIPT_DIR/src/io/github/pengdingkang/wgstatus/"*.java
 
 "$BUILD_TOOLS/d8" --min-api 28 --lib "$ANDROID_JAR" --output "$WORK/dex" \
-  "$WORK/classes/io/github/pengdingkang/wireguardksu/status/"*.class
+  "$WORK/classes/io/github/pengdingkang/wgstatus/"*.class
 
 (cd "$WORK/dex" && zip -q "$WORK/unaligned.apk" classes.dex)
 "$BUILD_TOOLS/zipalign" -f -p 4 "$WORK/unaligned.apk" "$WORK/aligned.apk"

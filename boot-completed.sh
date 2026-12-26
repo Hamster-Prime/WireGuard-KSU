@@ -30,6 +30,18 @@ boot_log() {
   printf '%s [boot] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$log_file"
 }
 
+# Settings are data. Never source them: a list of SSIDs or a damaged file
+# must not run as root. Sets setting_value.
+read_setting() {
+  setting_value="$3"
+  [ -r "$1" ] || return 0
+  while IFS='=' read -r setting_key setting_line || [ -n "$setting_key" ]; do
+    [ "$setting_key" = "$2" ] || continue
+    setting_line=${setting_line#\"}
+    setting_value=${setting_line%%[!A-Za-z0-9_-]*}
+  done < "$1"
+}
+
 worker_proc_starttime() {
   wp_line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
   case "$wp_line" in *") "*) wp_fields=${wp_line##*) } ;; *) return 1 ;; esac
@@ -145,8 +157,8 @@ stop_boot_worker() {
 }
 
 clear_stale_worker_pidfiles() {
-  stop_boot_worker "$wg_data/autotunnel.pid" auto-tunnel-watch
-  stop_boot_worker "$wg_data/notifwatch.pid" notif-watch
+  stop_boot_worker "$wg_data/run/autotunnel.pid" auto-tunnel-watch
+  stop_boot_worker "$wg_data/run/notifwatch.pid" notif-watch
 }
 
 is_ipv4() {
@@ -337,18 +349,14 @@ boot_actions() {
   for f in "$wg_data"/*.conf; do
     [ -f "$f" ] || continue
     iface=$(basename "$f" .conf)
-    AUTOTUNNEL_ENABLED=0
-    # shellcheck disable=SC1090
-    [ -f "$wg_data/autotunnel.${iface}" ] && . "$wg_data/autotunnel.${iface}" 2>/dev/null
-    AUTO_START=1
-    # shellcheck disable=SC1091
-    [ -f "$wg_data/autostart" ] && . "$wg_data/autostart"
-    # shellcheck disable=SC1090
-    [ -f "$wg_data/autostart.${iface}" ] && . "$wg_data/autostart.${iface}"
-    if [ "${AUTOTUNNEL_ENABLED:-0}" = 1 ]; then
+    read_setting "$wg_data/autotunnel.$iface" AUTOTUNNEL_ENABLED 0
+    autotunnel_enabled=$setting_value
+    read_setting "$wg_data/autostart" AUTO_START 1
+    read_setting "$wg_data/autostart.$iface" AUTO_START "$setting_value"
+    if [ "$autotunnel_enabled" = 1 ]; then
       # Leave startup to the Auto-Tunnel watcher.
       started=1
-    elif [ "${AUTO_START:-1}" = 1 ]; then
+    elif [ "$setting_value" = 1 ]; then
       start_iface_when_ready "$f" "$iface" &
       started=1
       continue

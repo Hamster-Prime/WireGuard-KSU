@@ -1,4 +1,4 @@
-package io.github.pengdingkang.wireguardksu.status;
+package io.github.pengdingkang.wgstatus;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
